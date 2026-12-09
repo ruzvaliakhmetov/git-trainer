@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Git-тренажёр</title>
+<meta name="claude:search" content="Браузерный тренажёр Git: чёрный экран терминала с мигающим курсором, где можно потренировать команды оболочки (pwd, ls, cd, mkdir, echo) и git (commit, branch, merge, push, pull, clone) на симулированной файловой системе. Семь пошаговых уроков на русском с проверкой каждого шага и свободная песочница. Похоже на эмулятор терминала или интерактивный учебник git.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a quiet real terminal, nothing else on screen.
+   IDEA: the shell itself; lessons speak inside it, like a tutor typing in the same window.
+   PICTURE: black screen, monospace text, one blinking block cursor.
+   COLOUR and TYPE: pure black, soft grey text, git's own green/red/yellow; JetBrains Mono (has Cyrillic).
+   LAYOUT: one column, text flows top to bottom, input line always last. */
+:root{color-scheme:dark;--fg:#d6d6d6;--dim:#7a7a7a;--g:#7ee07e;--r:#ff7a7a;--y:#e9c46a;--b:#7ab0ff;--c:#6fd3d3;--m:#d39cff;--w:#fff}
+html,body{margin:0;background:#000;color:var(--fg)}
+body{font:15px/1.55 'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-height:100vh;cursor:text}
+#t{padding:18px clamp(12px,3vw,28px) 28px;max-width:1100px}
+#out div,#line{white-space:pre-wrap;word-break:break-word;tab-size:4;min-height:1.55em}
+.g{color:var(--g)}.r{color:var(--r)}.y{color:var(--y)}.b{color:var(--b);font-weight:700}.c{color:var(--c)}.m{color:var(--m)}
+.d{color:var(--dim)}.n{color:#8fb3b3}.k{color:var(--w);font-weight:700}.B{font-weight:700;color:var(--w)}
+.task{color:var(--y)}
+#cur{background:var(--fg);color:#000;animation:bl 1.06s steps(1) infinite}
+@keyframes bl{50%{background:transparent;color:var(--fg)}}
+body.blur #cur{background:transparent;color:var(--fg);outline:1px solid var(--dim);animation:none}
+@media(prefers-reduced-motion:reduce){#cur{animation:none}}
+#in{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent}
+::selection{background:#355;color:#fff}
+@media(max-width:600px){body{font-size:13px}}
+</style>
+</head>
+<body class="blur">
+<div id="t"><div id="out"></div><div id="line"></div></div>
+<input id="in" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Командная строка">
+<script>
+{
+let lang='en';try{lang=localStorage.getItem('gt.lang')||'en'}catch(e){}
+const X=(r,e)=>lang==='ru'?r:e;document.documentElement.lang=lang;
+const term=document.getElementById('out'),lineEl=document.getElementById('line'),inp=document.getElementById('in');
+const HOME='/home/you',USER='you',HOST='typelab',P=HOME+'/projects/MyFont';
+const URL1='https://github.com/you/MyFont.git',URL2='https://github.com/type-studio/Grotesk.git';
+let fs,cwd,prev,repos,servers,commits,cfg,clock,author=null,quiet=false,cap=null,legend=false,coN=0;
+let L=null,S=0;const hist=[];let hpos=0;
+let done=new Set();try{done=new Set(JSON.parse(localStorage.getItem('gt.done')||'[]'))}catch(e){}
+const saveDone=()=>{try{localStorage.setItem('gt.done',JSON.stringify([...done]))}catch(e){}};
+class E extends Error{constructor(m,n){super(m);this.note=n}}
+const fail=(m,n)=>{throw new E(m,n)};
+
+/* ---------- output ---------- */
+function row(segs){if(quiet)return;const d=document.createElement('div');for(const [c,t] of segs){const s=document.createElement('span');if(c)s.className=c;s.textContent=t;d.appendChild(s)}term.appendChild(d)}
+function out(t,c){if(cap){cap.push(String(t));return}String(t).split('\n').forEach(l=>row([[c||'',l]]))}
+function outS(segs){if(cap){cap.push(segs.map(s=>s[1]).join(''));return}row(segs)}
+const note=t=>row([['n','  ↳ '+t]]);
+const err=t=>t.split('\n').forEach(l=>row([['r',l]]));
+function rich(t,base){const s=[];t.split('`').forEach((x,i)=>{if(x)s.push([i%2?'k':base||'',x])});return s}
+const say=(t,c)=>t.split('\n').forEach(l=>row(rich(l,c)));
+
+/* ---------- file system ---------- */
+function norm(p){if(p==='~'||p.startsWith('~/'))p=HOME+p.slice(1);if(!p.startsWith('/'))p=cwd+'/'+p;const a=[];for(const s of p.split('/')){if(!s||s==='.')continue;if(s==='..')a.pop();else a.push(s)}return '/'+a.join('/')}
+function node(p){let n=fs;if(p==='/')return n;for(const s of p.slice(1).split('/')){if(!n||n.type!=='d')return null;n=n.c[s]}return n||null}
+function parentOf(p){const i=p.lastIndexOf('/');return [i<=0?'/':p.slice(0,i),p.slice(i+1)]}
+function mkdirp(p){let n=fs;for(const s of p.split('/').filter(Boolean)){if(!n.c[s]||n.c[s].type!=='d')n.c[s]={type:'d',c:{}};n=n.c[s]}return n}
+function writeFile(p,t){const [d,b]=parentOf(p);const n=node(d);if(!n||n.type!=='d')fail(`${disp(p)}: No such file or directory`);n.c[b]={type:'f',t}}
+function rmPath(p){const [d,b]=parentOf(p);const n=node(d);if(n)delete n.c[b]}
+const disp=p=>p===HOME?'~':p.startsWith(HOME+'/')?'~'+p.slice(HOME.length):p;
+const isDir=p=>node(p)?.type==='d',isFile=p=>node(p)?.type==='f';
+const inside=(a,d)=>a===d||a.startsWith(d+'/');
+
+/* ---------- git core ---------- */
+const hex=()=>[...crypto.getRandomValues(new Uint8Array(20))].map(b=>b.toString(16).padStart(2,'0')).join('');
+const sh7=h=>h.slice(0,7);
+const union=(a,b)=>[...new Set([...Object.keys(a),...Object.keys(b)])].sort();
+const lines=x=>x==null||x===''?[]:x.replace(/\n$/,'').split('\n');
+const me=()=>author||`${cfg['user.name']||'You'} <${cfg['user.email']||'you@example.com'}>`;
+function mkCommit(tree,p,msg){const h=hex();clock=quiet?clock+6e5+Math.floor(Math.random()*36e5):Math.max(Date.now(),clock+1000);commits[h]={h,tree:{...tree},p,msg,a:me(),t:clock};return h}
+function anc(h){const s=new Set,st=h?[h]:[];while(st.length){const x=st.pop();if(s.has(x))continue;s.add(x);st.push(...commits[x].p)}return s}
+const isAnc=(a,b)=>!a||anc(b).has(a);
+function mbase(a,b){const A=anc(a);return [...anc(b)].sort((x,y)=>commits[y].t-commits[x].t).find(x=>A.has(x))||null}
+const newRepo=root=>({root,branches:{},head:'main',index:{},remotes:{},rrefs:{},up:{},merging:null});
+function repoOf(p=cwd){for(let x=p;;x=parentOf(x)[0]){const r=repos[x];if(r&&isDir(x+'/.git'))return r;if(x==='/')return null}}
+function R(){return repoOf()||fail('fatal: not a git repository (or any of the parent directories): .git',X('эта папка — не репозиторий. Сделайте git init или перейдите (cd) в папку проекта','this folder is not a repository. Run git init or cd into the project folder'))}
+const headH=r=>r.branches[r.head]||null;
+const headTree=r=>{const h=headH(r);return h?commits[h].tree:{}};
+function walk(d,pre,o){for(const [k,v] of Object.entries(d.c)){if(!pre&&k==='.git')continue;const p=pre?pre+'/'+k:k;if(v.type==='f')o[p]=v.t;else walk(v,p,o)}return o}
+const work=r=>walk(node(r.root),'',{});
+function setWork(r,rel,t){const a=r.root+'/'+rel;mkdirp(parentOf(a)[0]);node(parentOf(a)[0]).c[parentOf(a)[1]]={type:'f',t}}
+function delWork(r,rel){const a=r.root+'/'+rel;rmPath(a);let d=parentOf(a)[0];while(d!==r.root&&inside(d,r.root)){const n=node(d);if(n&&n.type==='d'&&!Object.keys(n.c).length&&!inside(cwd,d)){rmPath(d);d=parentOf(d)[0]}else break}}
+function relPath(r,arg){const a=norm(arg);if(a===r.root)return '';if(a.startsWith(r.root+'/'))return a.slice(r.root.length+1);fail(`fatal: ${arg}: '${arg}' is outside repository at '${r.root}'`)}
+const match=(k,rel)=>rel===''||k===rel||k.startsWith(rel+'/');
+function resolve(r,ref){if(!ref)return null;const m=ref.match(/^(.*?)((?:[~^]\d*)*)$/);const b=m[1];let h=b==='HEAD'?headH(r):r.branches[b]??r.rrefs[b]??(b.length>=4?Object.keys(commits).find(x=>x.startsWith(b)):undefined);if(!h)return null;for(const s of m[2].match(/[~^]\d*/g)||[]){const n=s.length>1?+s.slice(1):1;if(s[0]==='~'){for(let i=0;i<n;i++){h=commits[h].p[0];if(!h)return null}}else{h=commits[h].p[n-1];if(!h)return null}}return h}
+function changes(r){const H=headTree(r),I=r.index,W=work(r),st=[],un=[],ut=[];for(const p of union(H,I))if(H[p]!==I[p])st.push([p in H?(p in I?'modified':'deleted'):'new file',p]);for(const p of Object.keys(I).sort())if(I[p]!==W[p])un.push([p in W?'modified':'deleted',p]);for(const p of Object.keys(W).sort())if(!(p in I))ut.push(p);return {st,un,ut,W}}
+function ldiff(a,b){const n=a.length,m=b.length,dp=Array.from({length:n+1},()=>new Int32Array(m+1));for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=a[i]===b[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);const o=[];let i=0,j=0;while(i<n&&j<m){if(a[i]===b[j]){o.push([' ',a[i]]);i++;j++}else if(dp[i+1][j]>=dp[i][j+1])o.push(['-',a[i++]]);else o.push(['+',b[j++]])}while(i<n)o.push(['-',a[i++]]);while(j<m)o.push(['+',b[j++]]);return o}
+function stat(A,B){const s={f:0,ins:0,del:0,cr:[],dl:[],rows:[]};for(const p of union(A,B)){if(A[p]===B[p])continue;s.f++;if(!(p in A))s.cr.push(p);if(!(p in B))s.dl.push(p);let i=0,d=0;for(const [k] of ldiff(lines(A[p]),lines(B[p]))){if(k==='+')i++;if(k==='-')d++}s.ins+=i;s.del+=d;s.rows.push([p,i,d])}return s}
+const pl=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
+function statLine(s){let t=` ${s.f} file${s.f===1?'':'s'} changed`;if(s.ins)t+=`, ${pl(s.ins,'insertion')}(+)`;if(s.del)t+=`, ${pl(s.del,'deletion')}(-)`;return t}
+function statFiles(A,B){const s=stat(A,B);const w=Math.max(0,...s.rows.map(x=>x[0].length));s.rows.forEach(([p,i,d])=>outS([['',` ${p.padEnd(w)} | ${i+d} `],['g','+'.repeat(i)],['r','-'.repeat(d)]]));out(statLine(s));s.cr.forEach(p=>out(` create mode 100644 ${p}`));s.dl.forEach(p=>out(` delete mode 100644 ${p}`))}
+function pdiff(A,B,ps){let any=false;for(const p of union(A,B)){if(A[p]===B[p]||(ps.length&&!ps.some(x=>match(p,x))))continue;any=true;out(`diff --git a/${p} b/${p}`,'B');if(!(p in A))out('new file mode 100644','B');if(!(p in B))out('deleted file mode 100644','B');out(`--- ${p in A?'a/'+p:'/dev/null'}`,'B');out(`+++ ${p in B?'b/'+p:'/dev/null'}`,'B');out(`@@ -1,${lines(A[p]).length} +1,${lines(B[p]).length} @@`,'c');for(const [k,l] of ldiff(lines(A[p]),lines(B[p])))out(k+l,k==='+'?'g':k==='-'?'r':'')}return any}
+function moveTree(r,A,B,label){const W=work(r),bad=[];for(const p of union(A,B)){if(A[p]===B[p])continue;const dirty=r.index[p]!==A[p]||(p in r.index&&W[p]!==r.index[p]);const clash=!(p in A)&&!(p in r.index)&&p in W&&W[p]!==B[p];if(dirty||clash)bad.push(p)}
+ if(bad.length)fail(`error: Your local changes to the following files would be overwritten by ${label}:\n${bad.map(x=>'\t'+x).join('\n')}\nPlease commit your changes or stash them before you ${label==='merge'?'merge':'switch branches'}.\nAborting`,X('сначала закоммитьте изменения (git add + git commit) или отмените их (git restore <файл>)','commit your changes first (git add + git commit) or discard them (git restore <file>)'));
+ for(const p of union(A,B)){if(A[p]===B[p])continue;if(p in B){setWork(r,p,B[p]);r.index[p]=B[p]}else{delWork(r,p);delete r.index[p]}}}
+function decor(r){const m={},add=(h,s)=>(m[h]=m[h]||[]).push(s);const hh=headH(r);if(hh)add(hh,[['c','HEAD -> '],['g',r.head]]);for(const [b,h] of Object.entries(r.branches))if(b!==r.head)add(h,[['g',b]]);for(const [k,h] of Object.entries(r.rrefs))add(h,[['r',k]]);return m}
+function decS(l){if(!l)return [];const s=[['y',' (']];l.forEach((x,i)=>{if(i)s.push(['y',', ']);s.push(...x)});s.push(['y',')']);return s}
+function fmt(t){const d=new Date(t),W='Sun Mon Tue Wed Thu Fri Sat'.split(' '),M='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' '),z=-d.getTimezoneOffset(),tz=(z>=0?'+':'-')+String(Math.floor(Math.abs(z)/60)).padStart(2,'0')+String(Math.abs(z)%60).padStart(2,'0');return `${W[d.getDay()]} ${M[d.getMonth()]} ${d.getDate()} ${d.toTimeString().slice(0,8)} ${d.getFullYear()} ${tz}`}
+function pcommit(c,dec,one,gr){const g=gr?[['','* ']]:[];if(one){outS([...g,['y',sh7(c.h)],...decS(dec[c.h]),['',' '+c.msg]]);return}outS([['y','commit '+c.h],...decS(dec[c.h])]);if(c.p.length>1)out('Merge: '+c.p.map(sh7).join(' '));out('Author: '+c.a);out('Date:   '+fmt(c.t));out('');out('    '+c.msg);out('')}
+function ab(r){const up=r.up[r.head];if(!up)return null;const rh=r.rrefs[up],lh=headH(r);if(!rh)return null;const A=anc(lh),B=anc(rh);let a=0,b=0;A.forEach(x=>{if(!B.has(x))a++});B.forEach(x=>{if(!A.has(x))b++});return {up,a,b}}
+function conflictText(o,t,name){const a=lines(o),b=lines(t);let i=0;while(i<a.length&&i<b.length&&a[i]===b[i])i++;let j=0;while(j<a.length-i&&j<b.length-i&&a[a.length-1-j]===b[b.length-1-j])j++;return [...a.slice(0,i),'<<<<<<< HEAD',...a.slice(i,a.length-j),'=======',...b.slice(i,b.length-j),'>>>>>>> '+name,...a.slice(a.length-j)].join('\n')+'\n'}
+function doMerge(r,t,name,msg){
+ if(r.merging)fail('error: Merging is not possible because you have unmerged files.',X('сначала решите конфликт или отмените слияние: git merge --abort','resolve the conflict first or cancel the merge: git merge --abort'));
+ const h=headH(r);if(isAnc(t,h)){out('Already up to date.');return}
+ const c=changes(r);if(c.st.length||c.un.length)fail('error: Your local changes would be overwritten by merge.\nPlease commit your changes or stash them before you merge.\nAborting',X('сначала закоммитьте или отмените изменения','commit or discard your changes first'));
+ const O=headTree(r),T=commits[t].tree;
+ if(!h||isAnc(h,t)){out(`Updating ${h?sh7(h):'0000000'}..${sh7(t)}`);out('Fast-forward');statFiles(O,T);moveTree(r,O,T,'merge');r.branches[r.head]=t;note(X('fast-forward: ветка просто передвинулась вперёд, отдельный merge-коммит не понадобился','fast-forward: the branch just moved forward, no separate merge commit was needed'));return}
+ const b=mbase(h,t),B0=b?commits[b].tree:{},res={},conf=[];
+ for(const p of union(union(B0,O),T)){const bo=B0[p],o=O[p],th=T[p];if(o===th||th===bo){if(o!==undefined)res[p]=o;continue}if(o===bo){if(th!==undefined)res[p]=th;continue}if(o===undefined||th===undefined){res[p]=o??th;continue}res[p]=conflictText(o,th,name);conf.push(p)}
+ for(const p of union(O,res)){if(p in res){if(res[p]!==O[p])setWork(r,p,res[p])}else delWork(r,p)}
+ if(conf.length){for(const p of union(O,res))if(!conf.includes(p)){if(p in res)r.index[p]=res[p];else delete r.index[p]}
+  conf.forEach(p=>{out(`Auto-merging ${p}`);out(`CONFLICT (content): Merge conflict in ${p}`)});out('Automatic merge failed; fix conflicts and then commit the result.');r.merging={h:t,name,msg,conf:new Set(conf)};note(X('конфликт: обе ветки изменили одно и то же место. Откройте файл (cat), оставьте нужный вариант, затем git add и git commit','conflict: both branches changed the same spot. Open the file (cat), keep the version you want, then git add and git commit'));return}
+ r.index={...res};const m=mkCommit(res,[h,t],msg);r.branches[r.head]=m;out("Merge made by the 'ort' strategy.");statFiles(O,res)}
+
+/* ---------- git commands ---------- */
+function statusOut(r){
+ out(`On branch ${r.head}`);const h=headH(r),x=ab(r);
+ if(x){if(!x.a&&!x.b)out(`Your branch is up to date with '${x.up}'.`);else if(!x.b)out(`Your branch is ahead of '${x.up}' by ${pl(x.a,'commit')}.\n  (use "git push" to publish your local commits)`);else if(!x.a)out(`Your branch is behind '${x.up}' by ${pl(x.b,'commit')}, and can be fast-forwarded.\n  (use "git pull" to update your local branch)`);else out(`Your branch and '${x.up}' have diverged,\nand have ${x.a} and ${x.b} different commits each, respectively.\n  (use "git pull" if you want to integrate the remote branch with yours)`)}
+ if(!h)out('\nNo commits yet');
+ const conf=r.merging?[...r.merging.conf]:[];
+ if(r.merging)out(conf.length?'\nYou have unmerged paths.\n  (fix conflicts and run "git commit")\n  (use "git merge --abort" to abort the merge)':'\nAll conflicts fixed but you are still merging.\n  (use "git commit" to conclude merge)');
+ const c=changes(r),st=c.st.filter(x=>!conf.includes(x[1])),un=c.un.filter(x=>!conf.includes(x[1]));
+ if(st.length){out('\nChanges to be committed:');out(`  (use "git ${h?'restore --staged':'rm --cached'} <file>..." to unstage)`);st.forEach(([k,p])=>out(`\t${(k+':').padEnd(12)}${p}`,'g'))}
+ if(conf.length){out('\nUnmerged paths:\n  (use "git add <file>..." to mark resolution)');conf.forEach(p=>out(`\tboth modified:   ${p}`,'r'))}
+ if(un.length){out('\nChanges not staged for commit:\n  (use "git add <file>..." to update what will be committed)\n  (use "git restore <file>..." to discard changes in working directory)');un.forEach(([k,p])=>out(`\t${(k+':').padEnd(12)}${p}`,'r'))}
+ if(c.ut.length){out('\nUntracked files:\n  (use "git add <file>..." to include in what will be committed)');c.ut.forEach(p=>out('\t'+p,'r'))}
+ out('');
+ if(!st.length&&!un.length&&!conf.length){if(c.ut.length)out('nothing added to commit but untracked files present (use "git add" to track)');else if(!r.merging)out(h?'nothing to commit, working tree clean':'nothing to commit (create/copy files and use "git add" to track)')}
+ else if(!st.length)out('no changes added to commit (use "git add" and/or "git commit -a")');
+ if(!legend&&(st.length||un.length||c.ut.length)&&!cap){legend=true;note(X('зелёное попадёт в следующий коммит; красное — нет, пока не сделаете git add','green goes into the next commit; red does not until you git add it'))}
+}
+const G={
+ init(a){const dir=a[0]?norm(a[0]):cwd;if(a[0])mkdirp(dir);if(repos[dir]&&isDir(dir+'/.git')){out(`Reinitialized existing Git repository in ${dir}/.git/`);return}mkdirp(dir+'/.git/objects');mkdirp(dir+'/.git/refs/heads');node(dir+'/.git').c.config={type:'f',t:'[core]\n\trepositoryformatversion = 0\n'};repos[dir]=newRepo(dir);out(`Initialized empty Git repository in ${dir}/.git/`)},
+ status(){statusOut(R())},
+ add(a){const r=R();let ps=a.filter(x=>!x.startsWith('-'));if(a.some(x=>x==='-A'||x==='--all')&&!ps.length)ps=[r.root];if(!ps.length)fail('Nothing specified, nothing added.',X('укажите файл: git add README.md — или всё сразу: git add .','name a file: git add README.md — or everything at once: git add .'));const W=work(r),keys=union(W,r.index);
+  for(const arg of ps){const rel=relPath(r,arg),m=keys.filter(k=>match(k,rel));if(!m.length)fail(`fatal: pathspec '${arg}' did not match any files`);for(const k of m){if(k in W)r.index[k]=W[k];else delete r.index[k];r.merging?.conf.delete(k)}}},
+ commit(a){const r=R();let msg=null,all=false;
+  for(let i=0;i<a.length;i++){const x=a[i];if(x==='-m'||x==='--message'||x==='-am'||x==='-ma'){if(x.length===3)all=true;msg=a[++i];if(msg==null)fail("error: switch `m' requires a value",X('сообщение пишется сразу после -m в кавычках: git commit -m "Что изменилось"','the message goes right after -m, in quotes: git commit -m "What changed"'))}else if(x==='-a'||x==='--all')all=true;else if(x.startsWith('-'))fail(`error: unknown option '${x}'`);else fail(`error: pathspec '${x}' did not match any file(s) known to git`,X('сообщение из нескольких слов возьмите в кавычки: git commit -m "Мой первый коммит"','wrap a multi-word message in quotes: git commit -m "My first commit"'))}
+  if(all){const W=work(r);for(const k of Object.keys(r.index)){if(k in W)r.index[k]=W[k];else delete r.index[k];r.merging?.conf.delete(k)}}
+  if(r.merging?.conf.size)fail("error: Committing is not possible because you have unmerged files.\nhint: Fix them up in the work tree, and then use 'git add <file>'\nhint: as appropriate to mark resolution and make a commit.\nfatal: Exiting because of an unresolved conflict.",X('уберите маркеры <<<<<<< ======= >>>>>>> из файла и сделайте git add <файл>','remove the <<<<<<< ======= >>>>>>> markers from the file and run git add <file>'));
+  const H=headTree(r);if(!r.merging&&union(H,r.index).every(p=>H[p]===r.index[p])){statusOut(r);fail('',X('нечего коммитить: сначала добавьте изменения в индекс — git add <файл>','nothing to commit: stage changes first — git add <file>'))}
+  if(msg==null){if(r.merging)msg=r.merging.msg;else fail('Aborting commit due to empty commit message.',X('в настоящем git откроется текстовый редактор; здесь пишите сообщение сразу: git commit -m "Что изменилось"','real git would open a text editor; here write the message inline: git commit -m "What changed"'))}
+  if(!msg.trim())fail('Aborting commit due to empty commit message.');
+  const par=headH(r),ps=par?[par]:[];if(r.merging)ps.push(r.merging.h);const h=mkCommit(r.index,ps,msg);r.branches[r.head]=h;r.merging=null;
+  const s=stat(H,r.index);out(`[${r.head}${par?'':' (root-commit)'} ${sh7(h)}] ${msg}`);out(statLine(s));s.cr.forEach(p=>out(` create mode 100644 ${p}`));s.dl.forEach(p=>out(` delete mode 100644 ${p}`))},
+ log(a){const r=R(),h=headH(r);if(!h)fail(`fatal: your current branch '${r.head}' does not have any commits yet`,X('сначала сделайте первый коммит','make the first commit first'));let n=Infinity;a.forEach((x,i)=>{if(/^-\d+$/.test(x))n=+x.slice(1);if(x==='-n')n=+a[i+1]});
+  const set=anc(h);if(a.includes('--all'))[...Object.values(r.branches),...Object.values(r.rrefs)].forEach(v=>anc(v).forEach(x=>set.add(x)));const dec=decor(r);
+  [...set].sort((x,y)=>commits[y].t-commits[x].t).slice(0,n).forEach(x=>pcommit(commits[x],dec,a.includes('--oneline'),a.includes('--graph')))},
+ diff(a){const r=R(),pos=a.filter(x=>!x.startsWith('-')&&x!=='--'),refs=[],ps=[];pos.forEach(x=>{const h=!ps.length&&resolve(r,x);if(h&&refs.length<2)refs.push(h);else ps.push(relPath(r,x))});
+  const staged=a.includes('--staged')||a.includes('--cached');let A,B;const tracked=()=>{const W=work(r),o={};for(const k in r.index)if(k in W)o[k]=W[k];return o};
+  if(refs.length===2){A=commits[refs[0]].tree;B=commits[refs[1]].tree}else if(refs.length===1){A=commits[refs[0]].tree;B=staged?r.index:tracked()}else if(staged){A=headTree(r);B=r.index}else{A=r.index;B=tracked()}
+  if(!pdiff(A,B,ps)&&!cap)note(staged||refs.length?X('различий нет','no differences'):X('различий нет (изменения, уже добавленные через git add, показывает git diff --staged)','no differences (changes already staged with git add are shown by git diff --staged)'))},
+ branch(a){const r=R(),f=a.filter(x=>x.startsWith('-')),p=a.filter(x=>!x.startsWith('-'));
+  const su=f.find(x=>x.startsWith('--set-upstream-to='));if(su||f.includes('-u')){const up=su?su.split('=')[1]:p[0];if(!r.rrefs[up])fail(`error: the requested upstream branch '${up}' does not exist`);r.up[r.head]=up;out(`branch '${r.head}' set up to track '${up}'.`);return}
+  if(f.some(x=>x==='-d'||x==='-D'||x==='--delete')){if(!p.length)fail('fatal: branch name required');for(const b of p){if(!(b in r.branches))fail(`error: branch '${b}' not found`);if(b===r.head)fail(`error: cannot delete branch '${b}' used by worktree at '${r.root}'`,X('нельзя удалить ветку, в которой вы находитесь: сначала git switch main','you cannot delete the branch you are on: git switch main first'));if(!f.includes('-D')&&!isAnc(r.branches[b],headH(r)))fail(`error: the branch '${b}' is not fully merged.\nhint: If you are sure you want to delete it, run 'git branch -D ${b}'`,X('в этой ветке есть коммиты, которых нет в текущей. Сначала git merge, или -D, чтобы удалить вместе с ними','this branch has commits that the current one lacks. git merge it first, or use -D to delete it with them'));out(`Deleted branch ${b} (was ${sh7(r.branches[b])}).`);delete r.branches[b];delete r.up[b]}return}
+  if(f.some(x=>x==='-m'||x==='-M')){const [o,nw]=p.length>1?p:[r.head,p[0]];if(!nw)fail('fatal: branch name required');if(o in r.branches){r.branches[nw]=r.branches[o];delete r.branches[o]}if(r.up[o]){r.up[nw]=r.up[o];delete r.up[o]}if(r.head===o)r.head=nw;return}
+  if(!p.length){const names=Object.keys(r.branches).sort();names.forEach(b=>out(b===r.head?'* '+b:'  '+b,b===r.head?'g':''));if(!names.length&&!cap)note(X('веток пока нет: первая появится вместе с первым коммитом','no branches yet: the first one appears with the first commit'));if(f.includes('-a')||f.includes('-r'))Object.keys(r.rrefs).sort().forEach(k=>out('  '+(f.includes('-a')?'remotes/':'')+k,'r'));return}
+  const b=p[0];if(!/^[\w.\-/]+$/.test(b)||b.startsWith('-'))fail(`fatal: '${b}' is not a valid branch name`,X('в имени ветки используйте латиницу, цифры, - и /','use Latin letters, digits, - and / in branch names'));if(b in r.branches)fail(`fatal: a branch named '${b}' already exists`);const s=p[1]?resolve(r,p[1]):headH(r);if(!s)fail(`fatal: not a valid object name: '${p[1]||r.head}'`,X('ветку можно создать только после первого коммита','you can create a branch only after the first commit'));r.branches[b]=s},
+ switch(a){const r=R();let c=null;const p=[];for(let i=0;i<a.length;i++){const x=a[i];if(x==='-c'||x==='-C'||x==='--create')c=a[++i]||fail(`error: switch '${x}' requires a value`);else if(!x.startsWith('-'))p.push(x)}
+  if(c){if(c in r.branches&&!a.includes('-C'))fail(`fatal: a branch named '${c}' already exists`,X(`просто перейдите: git switch ${c}`,`just switch to it: git switch ${c}`));return newSwitch(r,c,p[0])}if(!p.length)fail('fatal: missing branch or commit argument');toBranch(r,p[0],'switch')},
+ checkout(a){const r=R(),dd=a.indexOf('--');if(dd>=0){restorePaths(r,a.slice(dd+1),false);return}let c=null;const p=[];for(let i=0;i<a.length;i++){const x=a[i];if(x==='-b'||x==='-B')c=a[++i]||fail(`error: switch '${x[1]}' requires a value`);else if(!x.startsWith('-'))p.push(x)}
+  if(c){if(c in r.branches&&!a.includes('-B'))fail(`fatal: a branch named '${c}' already exists`);return newSwitch(r,c,p[0])}if(!p.length)fail("error: you must specify path(s) or a branch");const t=p[0];
+  if(t in r.branches||Object.keys(r.rrefs).some(k=>k.slice(k.indexOf('/')+1)===t))return toBranch(r,t,'checkout');
+  const rel=relPath(r,t);if(Object.keys(r.index).some(k=>match(k,rel))){const n=restorePaths(r,p,false);out(`Updated ${pl(n,'path')} from the index`);return}fail(`error: pathspec '${t}' did not match any file(s) known to git`)},
+ merge(a){const r=R();if(a.includes('--abort')){if(!r.merging)fail('fatal: There is no merge to abort (MERGE_HEAD missing).');const H=headTree(r);for(const p of union(r.index,work(r)))if(p in H)setWork(r,p,H[p]);else if(p in r.index||r.merging.conf.has(p))delWork(r,p);r.index={...H};r.merging=null;return}
+  const n=a.find(x=>!x.startsWith('-'));if(!n)fail('fatal: No remote for the current branch.',X('укажите ветку: git merge <имя>','name a branch: git merge <name>'));const t=resolve(r,n);if(!t)fail(`merge: ${n} - not something we can merge`,X('список веток: git branch','list branches: git branch'));doMerge(r,t,n,r.rrefs[n]?`Merge remote-tracking branch '${n}'`:`Merge branch '${n}'${r.head==='main'?'':' into '+r.head}`)},
+ remote(a){const r=R(),[s,...p]=a,ns=Object.keys(r.remotes);if(!s){ns.forEach(n=>out(n));return}
+  if(s==='-v'||s==='--verbose'){for(const n of ns){out(`${n}\t${r.remotes[n]} (fetch)`);out(`${n}\t${r.remotes[n]} (push)`)}if(!ns.length&&!cap)note(X('удалённых репозиториев пока нет: git remote add origin <адрес>','no remotes yet: git remote add origin <url>'));return}
+  if(s==='add'){const [n,u]=p;if(!n||!u)fail('usage: git remote add <name> <url>');if(r.remotes[n])fail(`error: remote ${n} already exists.`,X(`сменить адрес: git remote set-url ${n} <адрес>`,`change the url: git remote set-url ${n} <url>`));r.remotes[n]=u;return}
+  if(s==='remove'||s==='rm'){if(!r.remotes[p[0]])fail(`error: No such remote: '${p[0]}'`);delete r.remotes[p[0]];for(const k in r.rrefs)if(k.startsWith(p[0]+'/'))delete r.rrefs[k];return}
+  if(s==='set-url'){if(!r.remotes[p[0]])fail(`error: No such remote '${p[0]}'`);r.remotes[p[0]]=p[1];return}
+  fail(`error: unknown subcommand: \`${s}'`)},
+ push(a){const r=R();let u=false,force=false;const p=[];for(const x of a){if(x==='-u'||x==='--set-upstream')u=true;else if(x==='-f'||x==='--force')force=true;else if(!x.startsWith('-'))p.push(x)}
+  let [rem,br]=p;if(!rem){const up=r.up[r.head];if(!up){if(!Object.keys(r.remotes).length)fail('fatal: No configured push destination.',X('сначала привяжите сервер: git remote add origin <адрес>','connect a server first: git remote add origin <url>'));fail(`fatal: The current branch ${r.head} has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream origin ${r.head}\n`,X(`git не знает, куда отправлять. Короче: git push -u origin ${r.head}`,`git does not know where to push. Short form: git push -u origin ${r.head}`))}rem=up.split('/')[0];br=r.head}
+  br=br||r.head;const url=r.remotes[rem];if(!url)fail(`fatal: '${rem}' does not appear to be a git repository\nfatal: Could not read from remote repository.`,X(`remote «${rem}» не добавлен. Проверьте: git remote -v`,`remote "${rem}" is not added. Check: git remote -v`));
+  const lh=r.branches[br];if(!lh)fail(`error: src refspec ${br} does not match any\nerror: failed to push some refs to '${url}'`,Object.keys(r.branches).length?X(`ветки ${br} нет. Список: git branch`,`there is no branch ${br}. List: git branch`):X('в репозитории ещё нет коммитов — сначала git commit','the repository has no commits yet — git commit first'));
+  let srv=servers[url],created=false;if(!srv){srv=servers[url]={branches:{}};created=true}const sh=srv.branches[br];
+  if(sh===lh){out('Everything up-to-date');if(u)r.up[br]=rem+'/'+br;return}
+  if(sh&&!isAnc(sh,lh)&&!force){out(`To ${url}`);out(` ! [rejected]        ${br} -> ${br} (fetch first)`,'r');fail(`error: failed to push some refs to '${url}'\nhint: Updates were rejected because the remote contains work that you do not\nhint: have locally. This is usually caused by another repository pushing to\nhint: the same ref. If you want to integrate the remote changes, use\nhint: 'git pull' before pushing again.`,X('на сервере есть коммиты, которых нет у вас. Сначала git pull, затем снова git push','the server has commits you do not have. git pull first, then git push again'))}
+  const B=anc(sh);let n=0;anc(lh).forEach(x=>{if(!B.has(x))n++});out(`Enumerating objects: ${n*3+2}, done.`);out(`Writing objects: 100% (${n*3}/${n*3}), done.`);out(`To ${url}`);
+  out(!sh?` * [new branch]      ${br} -> ${br}`:sh&&!isAnc(sh,lh)?` + ${sh7(sh)}...${sh7(lh)} ${br} -> ${br} (forced update)`:`   ${sh7(sh)}..${sh7(lh)}  ${br} -> ${br}`);
+  srv.branches[br]=lh;r.rrefs[rem+'/'+br]=lh;if(u){r.up[br]=rem+'/'+br;out(`branch '${br}' set up to track '${rem}/${br}'.`)}
+  if(created&&!cap)note(X('в жизни репозиторий сначала создают на github.com; в тренажёре он появился сам','in real life you create the repository on github.com first; in the trainer it appeared by itself'))},
+ fetch(a){const r=R(),rem=a.find(x=>!x.startsWith('-'))||'origin',url=r.remotes[rem];if(!url)fail(`fatal: '${rem}' does not appear to be a git repository`,X('сначала git remote add origin <адрес>','git remote add origin <url> first'));const srv=servers[url];if(!srv)fail(`remote: Repository not found.\nfatal: repository '${url}' not found`,X('на сервер ещё ничего не отправляли: git push -u origin main','nothing has been pushed to the server yet: git push -u origin main'));
+  const ls=[];for(const [b,h] of Object.entries(srv.branches)){const k=rem+'/'+b,o=r.rrefs[k];if(o!==h){ls.push(o?`   ${sh7(o)}..${sh7(h)}  ${b} -> ${k}`:` * [new branch]      ${b} -> ${k}`);r.rrefs[k]=h}}if(ls.length){out(`From ${url}`);ls.forEach(x=>out(x))}},
+ pull(a){const r=R(),p=a.filter(x=>!x.startsWith('-'));let [rem,br]=p;if(!rem){const up=r.up[r.head];if(up){rem=up.split('/')[0];br=up.slice(rem.length+1)}else if(r.remotes.origin)fail(`There is no tracking information for the current branch.\nPlease specify which branch you want to merge with.\n\n    git pull <remote> <branch>\n\nIf you wish to set tracking information for this branch you can do so with:\n\n    git branch --set-upstream-to=origin/<branch> ${r.head}\n`,X(`проще всего: git pull origin ${r.head}`,`simplest: git pull origin ${r.head}`));else fail('fatal: No remote repository specified.',X('сначала git remote add origin <адрес>','git remote add origin <url> first'))}
+  br=br||r.head;G.fetch([rem]);const k=rem+'/'+br,t=r.rrefs[k];if(!t)fail(`fatal: couldn't find remote ref ${br}`);doMerge(r,t,k,`Merge branch '${br}' of ${r.remotes[rem]}`)},
+ clone(a){const p=a.filter(x=>!x.startsWith('-')),url=p[0];if(!url)fail('fatal: You must specify a repository to clone.');const name=p[1]||url.replace(/\/$/,'').split('/').pop().replace(/\.git$/,''),dir=norm(name);
+  if(node(dir))fail(`fatal: destination path '${name}' already exists and is not an empty directory.`);out(`Cloning into '${name}'...`);const srv=servers[url];if(!srv)fail(`remote: Repository not found.\nfatal: repository '${url}' not found`,X(`в тренажёре можно клонировать ${URL2}`,`in the trainer you can clone ${URL2}`));
+  mkdirp(dir+'/.git/objects');const r=repos[dir]=newRepo(dir);r.remotes.origin=url;for(const [b,h] of Object.entries(srv.branches))r.rrefs['origin/'+b]=h;const def=srv.branches.main?'main':Object.keys(srv.branches)[0];
+  if(def){r.head=def;r.branches[def]=srv.branches[def];r.up[def]='origin/'+def;const T=commits[srv.branches[def]].tree;r.index={...T};for(const k in T)setWork(r,k,T[k]);const n=anc(srv.branches[def]).size*3;out(`remote: Enumerating objects: ${n}, done.\nReceiving objects: 100% (${n}/${n}), done.`)}},
+ restore(a){const r=R(),p=a.filter(x=>!x.startsWith('-'));if(!p.length)fail('fatal: you must specify path(s) to restore');restorePaths(r,p,a.includes('--staged')||a.includes('-S'))},
+ reset(a){const r=R(),mode=a.includes('--hard')?'hard':a.includes('--soft')?'soft':'mixed',pos=a.filter(x=>!x.startsWith('-'));let ref='HEAD',ps=pos;if(pos.length&&resolve(r,pos[0])){ref=pos[0];ps=pos.slice(1)}
+  if(ps.length){restorePaths(r,ps,true);return}const t=resolve(r,ref);if(!t)fail(`fatal: ambiguous argument '${ref}': unknown revision`);if(r.merging&&mode==='hard')r.merging=null;r.branches[r.head]=t;const T=commits[t].tree;
+  if(mode==='soft')return;const before=r.index;r.index={...T};if(mode==='hard'){const W=work(r);for(const p of union(W,before))if(!(p in T)&&p in before)delWork(r,p);for(const p in T)setWork(r,p,T[p]);r.merging=null;out(`HEAD is now at ${sh7(t)} ${commits[t].msg}`);return}
+  const W=work(r),ch=union(T,W).filter(p=>p in T&&T[p]!==W[p]);if(ch.length){out('Unstaged changes after reset:');ch.forEach(p=>out(`${p in W?'M':'D'}\t${p}`))}},
+ rm(a){const r=R(),cached=a.includes('--cached'),p=a.filter(x=>!x.startsWith('-'));if(!p.length)fail('usage: git rm [--cached] <file>...');for(const arg of p){const rel=relPath(r,arg),m=Object.keys(r.index).filter(k=>match(k,rel));if(!m.length)fail(`fatal: pathspec '${arg}' did not match any files`);m.forEach(k=>{delete r.index[k];if(!cached)delWork(r,k);out(`rm '${k}'`)})}},
+ show(a){const r=R(),ref=a.find(x=>!x.startsWith('-'))||'HEAD',h=resolve(r,ref);if(!h)fail(`fatal: ambiguous argument '${ref}': unknown revision or path not in the working tree.`);const c=commits[h];pcommit(c,decor(r),false);pdiff(c.p[0]?commits[c.p[0]].tree:{},c.tree,[])},
+ config(a){const p=a.filter(x=>!x.startsWith('--'));if(a.includes('--list')||a.includes('-l')){Object.entries(cfg).forEach(([k,v])=>out(`${k}=${v}`));return}if(!p.length)fail('usage: git config [--global] <name> [<value>]');if(p.length===1){if(cfg[p[0]]!=null)out(cfg[p[0]]);return}cfg[p[0]]=p.slice(1).join(' ')},
+ help(){say(X(`Шпаргалка git (в тренажёре)
+  \`git init\`                     создать репозиторий в текущей папке
+  \`git status\`                   что изменилось и что готово к коммиту
+  \`git add <файл>\` · \`git add .\`   добавить в индекс (подготовить к коммиту)
+  \`git commit -m "текст"\`        сохранить снимок с подписью
+  \`git commit -am "текст"\`       add всех отслеживаемых файлов + commit
+  \`git log\` · \`git log --oneline\`  история коммитов (\`--all\` — всех веток)
+  \`git diff\` · \`git diff --staged\` построчные изменения: вне индекса / в индексе
+  \`git restore <файл>\`           отменить изменения в файле
+  \`git restore --staged <файл>\`  убрать файл из индекса
+  \`git reset --soft HEAD~1\`      отменить последний коммит, сохранив изменения
+  \`git branch\` · \`git branch <имя>\` список веток / создать ветку
+  \`git branch -d <имя>\`          удалить ветку
+  \`git switch <ветка>\`           перейти в ветку (\`-c\` — создать и перейти)
+  \`git checkout <ветка>\`         то же, старый вариант (\`-b\` — создать)
+  \`git merge <ветка>\`            влить ветку в текущую (\`--abort\` — отменить)
+  \`git remote add origin <url>\`  привязать репозиторий на GitHub
+  \`git push\` · \`git push -u origin main\` отправить коммиты на сервер
+  \`git fetch\`                    скачать новости с сервера, не трогая файлы
+  \`git pull\`                     скачать и влить в текущую ветку
+  \`git clone <url>\`              скачать репозиторий целиком
+  \`git show [коммит]\`            показать коммит и его изменения`,`Git cheat sheet (in the trainer)
+  \`git init\`                     create a repository in the current folder
+  \`git status\`                   what changed and what is ready to commit
+  \`git add <file>\` · \`git add .\`   stage (prepare for commit)
+  \`git commit -m "text"\`         save a snapshot with a message
+  \`git commit -am "text"\`        add all tracked files + commit
+  \`git log\` · \`git log --oneline\`  commit history (\`--all\` — all branches)
+  \`git diff\` · \`git diff --staged\` line changes: unstaged / staged
+  \`git restore <file>\`           discard changes in a file
+  \`git restore --staged <file>\`  unstage a file
+  \`git reset --soft HEAD~1\`      undo the last commit, keep the changes
+  \`git branch\` · \`git branch <name>\` list branches / create a branch
+  \`git branch -d <name>\`          delete a branch
+  \`git switch <branch>\`           switch branch (\`-c\` — create and switch)
+  \`git checkout <branch>\`         same, older form (\`-b\` — create)
+  \`git merge <branch>\`            merge a branch into the current one (\`--abort\` — cancel)
+  \`git remote add origin <url>\`  connect a GitHub repository
+  \`git push\` · \`git push -u origin main\` send commits to the server
+  \`git fetch\`                    download news from the server without touching files
+  \`git pull\`                     download and merge into the current branch
+  \`git clone <url>\`              download a whole repository
+  \`git show [commit]\`            show a commit and its changes`))}
+};
+G.version=()=>out('git version 2.47.1');
+function restorePaths(r,p,staged){const H=headTree(r),keys=union(union(H,r.index),work(r));let n=0;for(const arg of p){const rel=relPath(r,arg),m=keys.filter(k=>match(k,rel));if(!m.length)fail(`error: pathspec '${arg}' did not match any file(s) known to git`);for(const k of m){if(staged){if(k in H)r.index[k]=H[k];else delete r.index[k]}else if(k in r.index){setWork(r,k,r.index[k]);n++}}}return n}
+function newSwitch(r,name,from){if(!/^[\w.\-/]+$/.test(name))fail(`fatal: '${name}' is not a valid branch name`,X('в имени ветки используйте латиницу, цифры, - и /','use Latin letters, digits, - and / in branch names'));const h=from?resolve(r,from):headH(r);if(from&&!h)fail(`fatal: invalid reference: ${from}`);
+ if(!h){r.head=name;out(`Switched to a new branch '${name}'`);return}if(from)moveTree(r,headTree(r),commits[h].tree,'checkout');r.branches[name]=h;r.head=name;out(`Switched to a new branch '${name}'`)}
+function toBranch(r,name,cmd){if(r.merging)fail('error: you need to resolve your current index first',X('сначала завершите слияние (git commit) или отмените его (git merge --abort)','finish the merge first (git commit) or cancel it (git merge --abort)'));if(name===r.head){out(`Already on '${name}'`);return}
+ let h=r.branches[name],tr=null;if(h===undefined){tr=Object.keys(r.rrefs).find(k=>k.slice(k.indexOf('/')+1)===name);if(!tr)fail(cmd==='switch'?`fatal: invalid reference: ${name}`:`error: pathspec '${name}' did not match any file(s) known to git`,X(`ветки «${name}» нет. Список: git branch. Создать и перейти: git switch -c ${name}`,`there is no branch "${name}". List: git branch. Create and switch: git switch -c ${name}`));h=r.rrefs[tr]}
+ moveTree(r,headTree(r),commits[h].tree,'checkout');if(tr){r.branches[name]=h;r.up[name]=tr;out(`branch '${name}' set up to track '${tr}'.`)}r.head=name;out(`Switched to branch '${name}'`);const x=ab(r);if(x&&!x.a&&!x.b)out(`Your branch is up to date with '${x.up}'.`)}
+function git(a){const s=a[0];if(!s||s==='--help'||s==='-h')return G.help();if(s==='--version')return G.version();const f=G[s];if(!f)fail(`git: '${s}' is not a git command. See 'git --help'.`,X('в тренажёре есть: ','the trainer has: ')+Object.keys(G).join(', '));f(a.slice(1))}
+
+/* ---------- shell ---------- */
+function ls(a){const all=a.some(x=>/^-\w*a/.test(x)),long=a.some(x=>/^-\w*l/.test(x)),p=a.filter(x=>!x.startsWith('-')),ts=p.length?p:['.'];
+ ts.forEach((t,ti)=>{const n=node(norm(t));if(!n)fail(`ls: ${t}: No such file or directory`);if(n.type==='f'){out(t);return}if(ts.length>1)out((ti?'\n':'')+t+':');let names=Object.keys(n.c).sort((x,y)=>x.localeCompare(y));if(!all)names=names.filter(x=>!x.startsWith('.'));
+  const item=x=>{const c=x==='.'||x==='..'?{type:'d'}:n.c[x];return c.type==='d'?['b',x+'/']:['',x]};if(all)names=['.','..',...names];
+  if(long)names.forEach(x=>{const c=n.c[x],d=!c||c.type==='d';outS([['d',`${d?'drwxr-xr-x':'-rw-r--r--'}  you  staff  ${String(d?96:new Blob([c.t]).size).padStart(5)}  `],item(x)])});
+  else if(names.length){const s=[];names.forEach((x,i)=>{if(i)s.push(['','  ']);s.push(item(x))});outS(s)}})}
+function tree(a){const all=a.includes('-a'),root=norm(a.find(x=>!x.startsWith('-'))||'.'),n=node(root);if(!n||n.type!=='d')fail(`tree: ${a[0]}: No such directory`);let nd=0,nf=0;
+ out(a.find(x=>!x.startsWith('-'))||'.','b');(function rec(d,pre){const ks=Object.keys(d.c).filter(k=>all||!k.startsWith('.')).sort();ks.forEach((k,i)=>{const c=d.c[k],last=i===ks.length-1;outS([['d',pre+(last?'└── ':'├── ')],c.type==='d'?['b',k]:['',k]]);if(c.type==='d'){nd++;rec(c,pre+(last?'    ':'│   '))}else nf++})})(n,'');out(`\n${nd} director${nd===1?'y':'ies'}, ${pl(nf,'file')}`)}
+const SH={
+ pwd:()=>out(cwd),ls,tree,
+ cd(a){const t=a[0];let d;if(!t||t==='~')d=HOME;else if(t==='-'){d=prev||cwd;out(disp(d))}else d=norm(t);const n=node(d);if(!n)fail(`cd: no such file or directory: ${t}`);if(n.type!=='d')fail(`cd: not a directory: ${t}`);prev=cwd;cwd=d},
+ mkdir(a){const pp=a.includes('-p'),p=a.filter(x=>!x.startsWith('-'));if(!p.length)fail('usage: mkdir [-p] directory_name ...');for(const x of p){const d=norm(x);if(node(d)){if(pp)continue;fail(`mkdir: ${x}: File exists`)}if(!pp&&!isDir(parentOf(d)[0]))fail(`mkdir: ${x}: No such file or directory`,X('чтобы создать вложенные папки сразу, используйте mkdir -p','to create nested folders at once, use mkdir -p'));mkdirp(d)}},
+ touch(a){if(!a.length)fail('usage: touch file ...');for(const x of a){const p=norm(x);if(!node(p))writeFile(p,'')}},
+ cat(a){if(!a.length)fail('usage: cat file ...',X('укажите файл: cat README.md','name a file: cat README.md'));for(const x of a){const n=node(norm(x));if(!n)fail(`cat: ${x}: No such file or directory`);if(n.type==='d')fail(`cat: ${x}: Is a directory`);if(n.t==='')continue;lines(n.t).forEach(l=>out(l,/^(<<<<<<<|=======|>>>>>>>)/.test(l)?'y':''))}},
+ echo(a){out(a.filter((x,i)=>!(i===0&&x==='-n')).join(' '))},
+ rm(a){const rec=a.some(x=>/^-\w*[rR]/.test(x)),force=a.some(x=>/^-\w*f/.test(x)),p=a.filter(x=>!x.startsWith('-'));if(!p.length)fail('usage: rm [-rf] file ...');for(const x of p){const d=norm(x),n=node(d);if(!n){if(force)continue;fail(`rm: ${x}: No such file or directory`)}if(n.type==='d'&&!rec)fail(`rm: ${x}: is a directory`,X('папку удаляют с флагом -r: rm -r <папка>','folders are removed with -r: rm -r <folder>'));if(inside(cwd,d))fail(`rm: refusing to remove '${x}': it contains the current directory`,X('сначала выйдите из папки: cd ..','leave the folder first: cd ..'));rmPath(d)}},
+ mv(a){const p=a.filter(x=>!x.startsWith('-'));if(p.length!==2)fail('usage: mv source target');const s=norm(p[0]),n=node(s);if(!n)fail(`mv: ${p[0]}: No such file or directory`);let t=norm(p[1]);if(isDir(t))t+='/'+parentOf(s)[1];if(inside(t,s))fail(`mv: cannot move '${p[0]}' into itself`);if(!isDir(parentOf(t)[0]))fail(`mv: ${p[1]}: No such file or directory`);rmPath(s);node(parentOf(t)[0]).c[parentOf(t)[1]]=n},
+ cp(a){const rec=a.some(x=>/^-\w*[rR]/.test(x)),p=a.filter(x=>!x.startsWith('-'));if(p.length!==2)fail('usage: cp [-r] source target');const s=norm(p[0]),n=node(s);if(!n)fail(`cp: ${p[0]}: No such file or directory`);if(n.type==='d'&&!rec)fail(`cp: ${p[0]} is a directory (not copied).`,X('папку копируют с флагом -r','folders are copied with -r'));let t=norm(p[1]);if(isDir(t))t+='/'+parentOf(s)[1];if(!isDir(parentOf(t)[0]))fail(`cp: ${p[1]}: No such file or directory`);node(parentOf(t)[0]).c[parentOf(t)[1]]=JSON.parse(JSON.stringify(n))},
+ clear:()=>{term.innerHTML=''},
+ history:()=>hist.forEach((h,i)=>out(`${String(i+1).padStart(5)}  ${h}`)),
+ whoami:()=>out(USER),lang:()=>toggleLang(),fullscreen:()=>fullscreen(),date:()=>out(new Date().toString()),git,
+ help(){say(X(`Команды терминала
+  \`pwd\`                  где я? (полный путь текущей папки)
+  \`ls\` · \`ls -a\` · \`ls -l\`   список файлов (-a — со скрытыми, -l — подробно)
+  \`cd <папка>\`           перейти (\`cd ..\` — на уровень выше, \`cd\` или \`cd ~\` — домой)
+  \`mkdir <имя>\`          создать папку (\`-p\` — сразу вложенные)
+  \`touch <файл>\`         создать пустой файл
+  \`cat <файл>\`           показать содержимое файла
+  \`echo "текст" > файл\`  записать текст в файл (\`>>\` — дописать в конец)
+  \`rm <файл>\` · \`rm -r <папка>\` удалить
+  \`mv\` · \`cp\`              переместить / скопировать
+  \`tree\`                 дерево папок
+  \`clear\`                очистить экран (или Ctrl+L)
+  \`fullscreen\`           полный экран (или Option+F / Alt+F; выход — Esc)
+  \`lang\`                 переключить язык EN/RU (или Option+R / Alt+R)
+  \`a && b\`               выполнить b, если a прошла успешно
+
+Git: наберите \`git help\` — шпаргалка по всем командам.
+
+Тренажёр
+  \`lessons\` список уроков     \`lesson 3\` начать урок 3     \`next\` следующий урок
+  \`task\` повторить задание    \`hint\` подсказка               \`skip\` выполнить шаг за меня
+  \`reset\` начать заново       \`sandbox\` свободный режим      \`colleague\` коллега пушит коммит
+Клавиши: ↑ ↓ — история команд, Tab — дописать имя, Ctrl+C — отменить строку.`,`Terminal commands
+  \`pwd\`                  where am I? (full path of the current folder)
+  \`ls\` · \`ls -a\` · \`ls -l\`   list files (-a — with hidden, -l — detailed)
+  \`cd <folder>\`          go to a folder (\`cd ..\` — one level up, \`cd\` or \`cd ~\` — home)
+  \`mkdir <name>\`          create a folder (\`-p\` — nested at once)
+  \`touch <file>\`         create an empty file
+  \`cat <file>\`           show a file's contents
+  \`echo "text" > file\`   write text to a file (\`>>\` — append)
+  \`rm <file>\` · \`rm -r <folder>\` delete
+  \`mv\` · \`cp\`              move / copy
+  \`tree\`                 folder tree
+  \`clear\`                clear the screen (or Ctrl+L)
+  \`fullscreen\`           full screen (or Option+F / Alt+F; Esc to exit)
+  \`lang\`                 switch language EN/RU (or Option+R / Alt+R)
+  \`a && b\`               run b if a succeeded
+
+Git: type \`git help\` for a cheat sheet of all commands.
+
+Trainer
+  \`lessons\` list lessons      \`lesson 3\` start lesson 3   \`next\` next lesson
+  \`task\` repeat the task       \`hint\` hint                 \`skip\` do this step for me
+  \`reset\` start over           \`sandbox\` free mode         \`colleague\` a colleague pushes a commit
+Keys: ↑ ↓ — command history, Tab — complete a name, Ctrl+C — cancel the line.`))},
+ lessons(){listLessons()},
+ lesson(a){const n=+a[0];if(!(n>=1&&n<=LS.length))fail(`usage: lesson 1…${LS.length}`);startLesson(n-1)},
+ next(){startLesson(L==null?0:Math.min(L+1,LS.length-1))},
+ task(){if(L==null){say(X('Сейчас свободный режим. `lessons` — список уроков.','Free mode now. `lessons` — list of lessons.'),'d');return}showTask()},
+ hint(){if(L==null||S>=LS[L].steps.length){say(X('Подсказок нет: вы не в уроке. `lessons` — список уроков.','No hints: you are not in a lesson. `lessons` — list of lessons.'),'d');return}const s=LS[L].steps[S];if(s.h)say(X('Подсказка: ','Hint: ')+s.h,'c');say(X('Команда: `','Command: `')+s.cmd+'`','c')},
+ skip(){if(L==null||S>=LS[L].steps.length)fail(X('skip работает только внутри урока','skip works only inside a lesson'));const s=LS[L].steps[S];row([...promptSegs(),['',s.cmd]]);run(s.cmd);advance()},
+ reset(){if(L!=null)startLesson(L);else sandbox()},
+ sandbox(){sandbox()},
+ colleague(){const r=R(),rem=(r.up[r.head]||'origin/main').split('/')[0],br=r.up[r.head]?r.up[r.head].slice(rem.length+1):'main',url=r.remotes[rem];if(!url||!servers[url]?.branches[br])fail(X('коллеге некуда пушить','the colleague has nowhere to push'),X(`сначала отправьте ветку на сервер: git remote add origin ${URL1} и git push -u origin main`,`push the branch to the server first: git remote add origin ${URL1} and git push -u origin main`));const m=colleague(url,br);say(X(`Коллега Аня отправила в ${rem}/${br} коммит «${m}». У вас его пока нет: \`git fetch\` и \`git status\`, затем \`git pull\`.`,`Your colleague Anya pushed the commit "${m}" to ${rem}/${br}. You don't have it yet: \`git fetch\` and \`git status\`, then \`git pull\`.`),'y')}
+};
+const EDIT=['nano','vim','vi','code','open','emacs','subl','notepad'];
+const RU='йцукенгшщзхъфывапролджэячсмитьбю',EN="qwertyuiop[]asdfghjkl;'zxcvbnm,.";
+function unknown(c){if(EDIT.includes(c))fail(`${c}: command not found`,X('текстового редактора в тренажёре нет; пишите в файл так: echo "текст" > файл (или >> чтобы дописать)','there is no text editor in the trainer; write to files like this: echo "text" > file (or >> to append)'));if(c==='dir')fail('dir: command not found',X('список файлов — ls','to list files — ls'));if(c==='cls')fail('cls: command not found',X('очистить экран — clear','to clear the screen — clear'));
+ const lat=[...c.toLowerCase()].map(ch=>{const i=RU.indexOf(ch);return i<0?ch:EN[i]}).join('');if(lat!==c&&(SH[lat]||lat==='git'))fail(`${c}: command not found`,X(`похоже, включена русская раскладка — вы имели в виду «${lat}»?`,`looks like the Russian keyboard layout is on — did you mean "${lat}"?`));fail(`${c}: command not found`,X('список команд — help','list of commands — help'))}
+function lex(s){const t=[];let i=0;while(i<s.length){const ch=s[i];if(/\s/.test(ch)){i++;continue}if(s.startsWith('&&',i)){t.push({op:'&&'});i+=2;continue}if(s.startsWith('>>',i)){t.push({op:'>>'});i+=2;continue}if(ch===';'||ch==='>'||ch==='|'){t.push({op:ch});i++;continue}
+ let w='',q=false;while(i<s.length&&!/\s/.test(s[i])&&!';>|'.includes(s[i])&&!s.startsWith('&&',i)){const c=s[i];if(c==='"'||c==="'"||c==='«'){const cl=c==='«'?'»':c;q=true;const e=s.indexOf(cl,i+1);if(e<0)fail(X(`незакрытая кавычка ${c}`,`unclosed quote ${c}`),X('кавычки ставятся парами: "текст"','quotes come in pairs: "text"'));w+=s.slice(i+1,e);i=e+1}else if(c==='\\'&&i+1<s.length){w+=s[i+1];i+=2}else{w+=c;i++}}t.push({w,q})}return t}
+function expand(t){if(t.q||!/[*?]/.test(t.w))return [t.w];const i=t.w.lastIndexOf('/'),dir=t.w.slice(0,i+1),pat=t.w.slice(i+1),n=node(norm(dir||'.'));if(!n||n.type!=='d')return [t.w];const re=new RegExp('^'+pat.replace(/[.+^${}()|[\]\\]/g,'\\$&').replace(/\*/g,'.*').replace(/\?/g,'.')+'$');const m=Object.keys(n.c).filter(x=>re.test(x)&&(pat.startsWith('.')||!x.startsWith('.'))).sort().map(x=>dir+x);return m.length?m:[t.w]}
+function run(line){const cmds=[];let toks;try{toks=lex(line)}catch(e){if(e instanceof E){err(e.message);if(e.note)note(e.note)}return cmds}
+ let cur={a:[],red:null};const segs=[cur],seps=[];for(let k=0;k<toks.length;k++){const t=toks[k];if(t.op==='&&'||t.op===';'){seps.push(t.op);cur={a:[],red:null};segs.push(cur)}else if(t.op==='>'||t.op==='>>'){const f=toks[++k];if(!f||f.op){err(X('syntax error: после > нужно имя файла','syntax error: > needs a file name'));return cmds}cur.red={op:t.op,f:f.w}}else if(t.op==='|'){err(X('|: конвейеры в тренажёре не поддерживаются','|: pipes are not supported in the trainer'));return cmds}else cur.a.push(...expand(t))}
+ let ok=true;for(let k=0;k<segs.length;k++){if(k&&seps[k-1]==='&&'&&!ok)break;const s=segs[k];if(!s.a.length){if(s.red)s.a=['echo','-n'];else continue}ok=exec(s);if(ok)cmds.push(s.a)}return cmds}
+function exec(s){const buf=s.red?[]:null;cap=buf;try{const f=SH[s.a[0]];if(!f)unknown(s.a[0]);f(s.a.slice(1));cap=null;
+ if(buf){const p=norm(s.red.f),n=node(p);if(n&&n.type==='d')fail(`${s.red.f}: Is a directory`);const tx=buf.length&&!(s.a[1]==='-n'&&s.a[0]==='echo'&&buf.join('')==='')?buf.join('\n')+'\n':'';writeFile(p,s.red.op==='>>'&&n?n.t+tx:tx)}return true}
+ catch(e){cap=null;if(e instanceof E){if(e.message)err(e.message);if(e.note)note(e.note);return false}err(X('внутренняя ошибка: ','internal error: ')+e.message);console.error(e);return false}}
+function silent(list){quiet=true;try{list.forEach(c=>run(c))}finally{quiet=false}}
+
+/* ---------- worlds & lessons ---------- */
+function world(){fs={type:'d',c:{}};repos={};servers={};commits={};cfg={};author=null;clock=Date.now()-6*864e5;cwd=HOME;prev=null;legend=false;coN=0;
+ mkdirp(HOME+'/projects');mkdirp(HOME+'/Downloads');mkdirp('/tmp');writeFile(HOME+'/Downloads/specimen.txt','Съешь же ещё этих мягких французских булок, да выпей чаю.\nThe quick brown fox jumps over the lazy dog.\n')}
+function fontFiles(d,name='MyFont'){mkdirp(d);writeFile(d+'/README.md',X(`# ${name}\n\nГротеск для латиницы и кириллицы.\n`,`# ${name}\n\nA grotesque for Latin and Cyrillic.\n`));writeFile(d+'/'+name+'.glyphs',`{\n.appVersion = "3343";\nfamilyName = "${name}";\nunitsPerEm = 1000;\nversionMajor = 0;\nversionMinor = 1;\n}\n`);writeFile(d+'/features.fea','languagesystem DFLT dflt;\nlanguagesystem latn dflt;\nlanguagesystem cyrl dflt;\n')}
+const CO=()=>[['kern.fea','pos T A -50;\npos Г А -45;\n',X('Кернинг: пары TA и ГА','Kerning: TA and ГА pairs')],['AUTHORS.txt',X('Аня — кернинг и спейсинг\n','Anya — kerning and spacing\n'),X('Добавлен файл AUTHORS','Add AUTHORS file')],['features.fea',null,X('Лигатура fi в features.fea','fi ligature in features.fea')],['NOTES.md',X('Проверить диакритику: ё й ў\n','Check diacritics: ё й ў\n'),X('Заметки по диакритике','Diacritics notes')]];
+function colleague(url,br){const srv=servers[url],h=srv.branches[br],T={...commits[h].tree},co=CO(),[f,t,msg]=co[coN++%co.length];T[f]=t??(T[f]||'')+'feature liga { sub f i by fi; } liga;\n';const was=author;author=X('Аня <anya@typelab.studio>','Anya <anya@typelab.studio>');const q=quiet;quiet=true;const n=mkCommit(T,[h],msg);quiet=q;author=was;srv.branches[br]=n;return msg}
+function grotesk(){author=X('Лена <lena@type.studio>','Lena <lena@type.studio>');const d='/tmp/Grotesk';fontFiles(d,'Grotesk');writeFile(d+'/README.md',X('# Grotesk\n\nОткрытый гротеск студии.\n','# Grotesk\n\nThe studio\'s open-source grotesque.\n'));
+ silent(['cd /tmp/Grotesk','git init','git add .',X('git commit -m "Начало проекта"','git commit -m "Start project"'),'mkdir features','echo "pos A V -60;" > features/kern.fea',X('git add . && git commit -m "Кернинг: первые пары"','git add . && git commit -m "Kerning: first pairs"'),'echo "languagesystem grek dflt;" >> features.fea',X('git commit -am "Греческий в features"','git commit -am "Greek in features"'),`git remote add origin ${URL2}`,'git push -u origin main','cd ~','rm -rf /tmp/Grotesk']);delete repos['/tmp/Grotesk'];author=null}
+function baseRepo(extra=[]){world();fontFiles(P);silent(['cd '+P,'git init','git add .',X('git commit -m "Первый коммит"','git commit -m "First commit"'),...extra]);cwd=P;prev=null}
+const rp=()=>repoOf(P),ran=(c,...w)=>c.cmds.some(a=>w.every((x,i)=>x instanceof RegExp?x.test(a[i]||''):a[i]===x));
+const fileAt=p=>node(p)?.t;
+let LS;const mkLS=()=>[
+ {name:X('Навигация в терминале','Terminal navigation'),d:'pwd, ls, cd, mkdir, touch, echo, cat',setup:world,
+  intro:X('Терминал — это разговор с компьютером текстом. Вы всегда «находитесь» в какой-то папке, и команды работают относительно неё. Строка слева от курсора показывает, где вы: ~ — это ваша домашняя папка.','The terminal is a text conversation with the computer. You are always "in" some folder, and commands work relative to it. The text left of the cursor shows where you are: ~ is your home folder.'),
+  steps:[
+   {t:X('Узнайте, в какой папке вы сейчас: `pwd` (print working directory).','Find out which folder you are in: `pwd` (print working directory).'),cmd:'pwd',ok:c=>ran(c,'pwd')},
+   {t:X('Посмотрите, что в ней лежит: `ls`. Синим с косой чертой — папки.','See what is in it: `ls`. Blue with a trailing slash — folders.'),cmd:'ls',ok:c=>ran(c,'ls')},
+   {t:X('Перейдите в папку projects: `cd projects`. Наберите `cd pro` и нажмите Tab — имя допишется само.','Go into the projects folder: `cd projects`. Type `cd pro` and press Tab — the name completes itself.'),cmd:'cd projects',ok:()=>cwd===HOME+'/projects'},
+   {t:X('Создайте папку для шрифта: `mkdir MyFont`.','Create a folder for your font: `mkdir MyFont`.'),cmd:'mkdir MyFont',ok:()=>isDir(P)},
+   {t:X('Зайдите в неё: `cd MyFont`. Посмотрите, как изменилась строка слева.','Go into it: `cd MyFont`. Notice how the text on the left changed.'),cmd:'cd MyFont',ok:()=>cwd===P},
+   {t:X('Создайте пустой файл: `touch README.md`.','Create an empty file: `touch README.md`.'),cmd:'touch README.md',ok:()=>isFile(P+'/README.md')},
+   {t:X('Запишите в него текст: `echo "# MyFont" > README.md`. Знак > перезаписывает файл целиком, >> дописывает в конец.','Write text into it: `echo "# MyFont" > README.md`. > overwrites the whole file, >> appends to the end.'),cmd:'echo "# MyFont" > README.md',ok:()=>!!fileAt(P+'/README.md')?.trim()},
+   {t:X('Прочитайте файл: `cat README.md`.','Read the file: `cat README.md`.'),cmd:'cat README.md',ok:c=>ran(c,'cat')},
+   {t:X('Допишите вторую строку: `echo "Гротеск для кириллицы" >> README.md`, затем снова `cat README.md`.','Append a second line: `echo "A grotesque for Cyrillic" >> README.md`, then `cat README.md` again.'),cmd:X('echo "Гротеск для кириллицы" >> README.md && cat README.md','echo "A grotesque for Cyrillic" >> README.md && cat README.md'),ok:c=>lines(fileAt(P+'/README.md')).length>=2&&ran(c,'cat')},
+   {t:X('Вернитесь на уровень выше: `cd ..` (две точки — родительская папка).','Go one level up: `cd ..` (two dots — the parent folder).'),cmd:'cd ..',ok:()=>cwd===HOME+'/projects'},
+   {t:X('Посмотрите всё дерево папок разом: `tree`.','See the whole folder tree at once: `tree`.'),cmd:'tree',ok:c=>ran(c,'tree')}],
+  outro:X('Вы умеете ходить по папкам, создавать и читать файлы. Дальше — первый репозиторий: `next`.','You can move around folders, create and read files. Next — your first repository: `next`.')},
+ {name:X('Первый репозиторий','First repository'),d:'init, status, add, commit, log',setup:()=>{world();fontFiles(P);cwd=P},
+  intro:X('Репозиторий — папка, за историей которой следит git. Коммит — сохранённый снимок всех файлов с подписью. Перед коммитом файлы кладут в индекс (staging area) — это список «что войдёт в следующий снимок».','A repository is a folder whose history git tracks. A commit is a saved snapshot of all files with a message. Before committing, files go into the index (staging area) — the list of "what goes into the next snapshot".'),
+  steps:[
+   {t:X('Посмотрите файлы проекта: `ls`.','Look at the project files: `ls`.'),cmd:'ls',ok:c=>ran(c,'ls')},
+   {t:X('Превратите папку в репозиторий: `git init`.','Turn the folder into a repository: `git init`.'),cmd:'git init',ok:()=>!!rp()},
+   {t:X('Git создал скрытую папку .git — в ней живёт вся история. Увидеть её: `ls -a`.','Git created a hidden .git folder — the whole history lives there. To see it: `ls -a`.'),cmd:'ls -a',ok:c=>ran(c,'ls',/^-\w*a/)},
+   {t:X('Спросите git, что происходит: `git status`. Красные файлы — untracked: git их видит, но пока не отслеживает.','Ask git what is going on: `git status`. Red files are untracked: git sees them but does not track them yet.'),cmd:'git status',ok:c=>ran(c,'git','status')},
+   {t:X('Положите один файл в индекс: `git add README.md`.','Stage one file: `git add README.md`.'),cmd:'git add README.md',ok:()=>'README.md' in (rp()?.index||{})},
+   {t:X('Снова `git status`: README.md стал зелёным — он войдёт в коммит.','`git status` again: README.md turned green — it will go into the commit.'),cmd:'git status',ok:c=>ran(c,'git','status')},
+   {t:X('Добавьте остальные файлы разом: `git add .` (точка — «всё в текущей папке»).','Stage the remaining files at once: `git add .` (the dot means "everything in the current folder").'),cmd:'git add .',ok:()=>{const r=rp();return r&&Object.keys(work(r)).every(k=>k in r.index)}},
+   {t:X('Сделайте коммит: `git commit -m "Первый коммит"`. В кавычках — описание изменений.','Make a commit: `git commit -m "First commit"`. The quotes hold a description of the changes.'),cmd:X('git commit -m "Первый коммит"','git commit -m "First commit"'),ok:()=>!!(rp()&&headH(rp()))},
+   {t:X('Посмотрите историю: `git log`. Длинная строка после commit — уникальный номер (хеш) снимка.','Look at the history: `git log`. The long string after commit is the snapshot\'s unique id (hash).'),cmd:'git log',ok:c=>ran(c,'git','log')},
+   {t:X('И ещё раз `git status` — теперь «working tree clean»: всё сохранено.','And `git status` once more — now "working tree clean": everything is saved.'),cmd:'git status',ok:c=>ran(c,'git','status')}],
+  outro:X('В GitHub Desktop это галочки у файлов (add) и кнопка Commit. Дальше — изменения и откат: `next`.','In GitHub Desktop these are the file checkboxes (add) and the Commit button. Next — changes and undo: `next`.')},
+ {name:X('Изменения, diff и отмена','Changes, diff and undo'),d:'diff, diff --staged, log --oneline, restore',setup:()=>baseRepo(),
+  intro:X('В репозитории уже есть один коммит. Теперь посмотрим, как git видит изменения в файлах и как их отменять.','The repository already has one commit. Now let\'s see how git sees changes in files and how to undo them.'),
+  steps:[
+   {t:X('Допишите строку в README: `echo "Языки: латиница, кириллица" >> README.md`.','Append a line to README: `echo "Scripts: Latin, Cyrillic" >> README.md`.'),cmd:X('echo "Языки: латиница, кириллица" >> README.md','echo "Scripts: Latin, Cyrillic" >> README.md'),ok:()=>{const r=rp();return work(r)['README.md']!==headTree(r)['README.md']}},
+   {t:X('`git status` — файл modified и красный: изменён, но ещё не в индексе.','`git status` — the file is modified and red: changed, but not staged yet.'),cmd:'git status',ok:c=>ran(c,'git','status')},
+   {t:X('Что именно изменилось? `git diff`. Плюс — добавленные строки, минус — удалённые.','What exactly changed? `git diff`. Plus — added lines, minus — removed ones.'),cmd:'git diff',ok:c=>ran(c,'git','diff')},
+   {t:X('Положите изменение в индекс: `git add README.md`.','Stage the change: `git add README.md`.'),cmd:'git add README.md',ok:()=>{const r=rp();return r.index['README.md']!==headTree(r)['README.md']}},
+   {t:X('Теперь обычный `git diff` пуст: изменения ушли в индекс. Их показывает `git diff --staged`.','Now plain `git diff` is empty: the changes moved into the index. `git diff --staged` shows them.'),cmd:'git diff --staged',ok:c=>ran(c,'git','diff',/^--(staged|cached)$/)},
+   {t:X('Закоммитьте: `git commit -m "Описание языков"`.','Commit: `git commit -m "Describe scripts"`.'),cmd:X('git commit -m "Описание языков"','git commit -m "Describe scripts"'),ok:()=>anc(headH(rp())).size>=2},
+   {t:X('Короткая история, по строке на коммит: `git log --oneline`.','Short history, one line per commit: `git log --oneline`.'),cmd:'git log --oneline',ok:c=>ran(c,'git','log')},
+   {t:X('Теперь испортим файл: `echo "ой" > features.fea`, затем `cat features.fea` — всё затёрто.','Now let\'s break a file: `echo "oops" > features.fea`, then `cat features.fea` — everything is overwritten.'),cmd:X('echo "ой" > features.fea && cat features.fea','echo "oops" > features.fea && cat features.fea'),ok:()=>{const r=rp();return work(r)['features.fea']!==headTree(r)['features.fea']}},
+   {t:X('Верните версию из последнего коммита: `git restore features.fea` и проверьте `cat features.fea`.','Bring back the version from the last commit: `git restore features.fea` and check `cat features.fea`.'),cmd:'git restore features.fea && cat features.fea',ok:()=>{const r=rp();return work(r)['features.fea']===headTree(r)['features.fea']}}],
+  outro:X('git restore — это «Discard changes» в GitHub Desktop. Убрать файл из индекса, не теряя правок: `git restore --staged <файл>`. Дальше — ветки: `next`.','git restore is "Discard changes" in GitHub Desktop. To unstage a file without losing edits: `git restore --staged <file>`. Next — branches: `next`.')},
+ {name:X('Ветки и слияние','Branches and merging'),d:'branch, switch, merge',setup:()=>baseRepo([X('echo "Языки: латиница, кириллица" >> README.md','echo "Scripts: Latin, Cyrillic" >> README.md'),X('git commit -am "Описание языков"','git commit -am "Describe scripts"')]),
+  intro:X('Ветка — параллельная линия истории. В ней можно спокойно пробовать новое (например, кириллицу), не трогая рабочую версию в main, а потом влить результат.','A branch is a parallel line of history. You can safely try something new in it (say, Cyrillic) without touching the working version in main, then merge the result.'),
+  steps:[
+   {t:X('Список веток: `git branch`. Звёздочка — ветка, в которой вы сейчас.','List branches: `git branch`. The asterisk marks the branch you are on.'),cmd:'git branch',ok:c=>ran(c,'git','branch')},
+   {t:X('Создайте ветку: `git branch cyrillic`.','Create a branch: `git branch cyrillic`.'),cmd:'git branch cyrillic',ok:()=>!!rp().branches.cyrillic},
+   {t:X('Перейдите в неё: `git switch cyrillic`. Старый вариант той же команды — `git checkout cyrillic`.','Switch to it: `git switch cyrillic`. The older form of the same command is `git checkout cyrillic`.'),cmd:'git switch cyrillic',ok:()=>rp().head==='cyrillic'},
+   {t:X('Создайте файл: `echo "А Б В Г Д Е Ж" > cyrillic.txt`.','Create a file: `echo "А Б В Г Д Е Ж" > cyrillic.txt`.'),cmd:'echo "А Б В Г Д Е Ж" > cyrillic.txt',ok:()=>isFile(P+'/cyrillic.txt')},
+   {t:X('Закоммитьте одной строкой: `git add . && git commit -m "Кириллица А–Ж"`. && запускает вторую команду, если первая прошла успешно.','Commit in one line: `git add . && git commit -m "Cyrillic А–Ж"`. && runs the second command if the first one succeeded.'),cmd:X('git add . && git commit -m "Кириллица А–Ж"','git add . && git commit -m "Cyrillic А–Ж"'),ok:()=>{const h=rp().branches.cyrillic;return h&&'cyrillic.txt' in commits[h].tree}},
+   {t:X('Вернитесь в main: `git switch main`.','Go back to main: `git switch main`.'),cmd:'git switch main',ok:()=>rp().head==='main'},
+   {t:X('Наберите `ls` — файла cyrillic.txt нет! Он существует только в ветке cyrillic.','Type `ls` — cyrillic.txt is gone! It exists only in the cyrillic branch.'),cmd:'ls',ok:c=>ran(c,'ls')},
+   {t:X('Влейте ветку в main: `git merge cyrillic`.','Merge the branch into main: `git merge cyrillic`.'),cmd:'git merge cyrillic',ok:()=>'cyrillic.txt' in headTree(rp())},
+   {t:X('`ls` и `git log --oneline` — файл вернулся, коммит из ветки стал частью main.','`ls` and `git log --oneline` — the file is back, the branch\'s commit is now part of main.'),cmd:'ls && git log --oneline',ok:c=>ran(c,'git','log')},
+   {t:X('Ветка больше не нужна: `git branch -d cyrillic`.','The branch is no longer needed: `git branch -d cyrillic`.'),cmd:'git branch -d cyrillic',ok:()=>!rp().branches.cyrillic}],
+  outro:X('Создать ветку и сразу перейти в неё: `git switch -c имя`. Дальше — конфликт слияния: `next`.','Create a branch and switch to it at once: `git switch -c name`. Next — a merge conflict: `next`.')},
+ {name:X('Конфликт слияния','Merge conflict'),d:X('merge с конфликтом, ручное решение','merge with a conflict, resolving by hand'),setup:()=>baseRepo(['echo "pos A V -60;" > kern.fea',X('git add . && git commit -m "Кернинг AV"','git add . && git commit -m "Kerning AV"'),'git switch -c kerning','echo "pos A V -80;" > kern.fea',X('git commit -am "Кернинг AV -80"','git commit -am "Kerning AV -80"'),'git switch main','echo "pos A V -40;" > kern.fea',X('git commit -am "Кернинг AV -40"','git commit -am "Kerning AV -40"')]),
+  intro:X('Вы в main поставили кернинг AV −40, а в ветке kerning кто-то поставил −80. Обе ветки изменили одну и ту же строку. Git не знает, чья версия правильная, — решать вам.','In main you set AV kerning to −40, and in the kerning branch someone set −80. Both branches changed the same line. Git cannot know which version is right — it is your call.'),
+  steps:[
+   {t:X('Посмотрите историю обеих веток: `git log --oneline --all`.','Look at the history of both branches: `git log --oneline --all`.'),cmd:'git log --oneline --all',ok:c=>ran(c,'git','log')},
+   {t:X('Влейте ветку kerning: `git merge kerning`.','Merge the kerning branch: `git merge kerning`.'),cmd:'git merge kerning',ok:()=>!!rp().merging},
+   {t:X('Посмотрите, что git записал в файл: `cat kern.fea`. Между <<<<<<< и ======= — ваша версия (HEAD), ниже — версия из kerning.','See what git wrote into the file: `cat kern.fea`. Between <<<<<<< and ======= is your version (HEAD), below is the version from kerning.'),cmd:'cat kern.fea',ok:c=>ran(c,'cat')},
+   {t:X('`git status` покажет файл в разделе Unmerged paths.','`git status` shows the file under Unmerged paths.'),cmd:'git status',ok:c=>ran(c,'git','status')},
+   {t:X('Решите конфликт: запишите итоговую строку без маркеров — `echo "pos A V -70;" > kern.fea`.','Resolve the conflict: write the final line without markers — `echo "pos A V -70;" > kern.fea`.'),cmd:'echo "pos A V -70;" > kern.fea',ok:()=>{const t=fileAt(P+'/kern.fea')||'';return !/^(<<<<<<<|=======|>>>>>>>)/m.test(t)}},
+   {t:X('Отметьте конфликт решённым: `git add kern.fea`.','Mark the conflict as resolved: `git add kern.fea`.'),cmd:'git add kern.fea',ok:()=>{const r=rp();return !r.merging||!r.merging.conf.size}},
+   {t:X('Завершите слияние коммитом: `git commit -m "Слияние kerning: AV -70"`.','Finish the merge with a commit: `git commit -m "Merge kerning: AV -70"`.'),cmd:X('git commit -m "Слияние kerning: AV -70"','git commit -m "Merge kerning: AV -70"'),ok:()=>{const r=rp();return !r.merging&&commits[headH(r)].p.length===2}},
+   {t:X('`git log --oneline` — в истории появился merge-коммит.','`git log --oneline` — a merge commit appeared in the history.'),cmd:'git log --oneline',ok:c=>ran(c,'git','log')}],
+  outro:X('Запутались посреди слияния — `git merge --abort` вернёт всё как было до merge. Дальше — GitHub: `next`.','Lost in the middle of a merge? `git merge --abort` puts everything back as it was before the merge. Next — GitHub: `next`.')},
+ {name:'GitHub: remote, push, pull',d:'remote add, push -u, fetch, pull',setup:()=>{baseRepo([X('echo "Языки: латиница, кириллица" >> README.md','echo "Scripts: Latin, Cyrillic" >> README.md'),X('git commit -am "Описание языков"','git commit -am "Describe scripts"')]);servers[URL1]={branches:{}}},
+  intro:X('remote — адрес копии репозитория на сервере (GitHub). push отправляет ваши коммиты туда, pull забирает чужие. Пустой репозиторий на GitHub уже «создан»: ','A remote is the address of a copy of the repository on a server (GitHub). push sends your commits there, pull brings others\' commits back. An empty repository on GitHub is already "created": ')+URL1,
+  steps:[
+   {t:X('Привяжите его под именем origin: `git remote add origin ','Connect it under the name origin: `git remote add origin ')+URL1+'`.',cmd:'git remote add origin '+URL1,ok:()=>!!rp().remotes.origin},
+   {t:X('Проверьте: `git remote -v`.','Check: `git remote -v`.'),cmd:'git remote -v',ok:c=>ran(c,'git','remote','-v')},
+   {t:X('Отправьте ветку main и запомните связь с сервером (-u): `git push -u origin main`.','Push the main branch and remember the link to the server (-u): `git push -u origin main`.'),cmd:'git push -u origin main',ok:()=>{const r=rp();return r.up.main&&servers[r.remotes.origin]?.branches.main===headH(r)}},
+   {t:X('Сделайте ещё коммит: `echo "Версия 0.2" >> README.md && git commit -am "Версия 0.2"`. Флаг -a сам делает add для уже отслеживаемых файлов.','Make another commit: `echo "Version 0.2" >> README.md && git commit -am "Version 0.2"`. The -a flag stages already tracked files for you.'),cmd:X('echo "Версия 0.2" >> README.md && git commit -am "Версия 0.2"','echo "Version 0.2" >> README.md && git commit -am "Version 0.2"'),ok:()=>{const r=rp();return headH(r)!==r.rrefs['origin/main']}},
+   {t:X('`git status` скажет, что ветка впереди origin/main на 1 коммит. Отправьте: `git push` — после -u адрес и ветку писать не нужно.','`git status` says the branch is ahead of origin/main by 1 commit. Push it: `git push` — after -u you need not type the remote and branch.'),cmd:'git push',ok:()=>{const r=rp();return servers[r.remotes.origin]?.branches.main===headH(r)}},
+   {t:X('Тем временем коллега Аня запушила свой коммит. Скачайте новости с сервера, не меняя файлы: `git fetch`.','Meanwhile your colleague Anya pushed her commit. Download news from the server without changing files: `git fetch`.'),cmd:'git fetch',enter:()=>{const m=colleague(rp().remotes.origin||URL1,'main');say(X(`Коллега Аня отправила на GitHub коммит «${m}».`,`Your colleague Anya pushed the commit "${m}" to GitHub.`),'m')},ok:()=>{const r=rp();return r.rrefs['origin/main']===servers[r.remotes.origin].branches.main}},
+   {t:X('`git status` — теперь ветка отстаёт (behind) на 1 коммит.','`git status` — now the branch is behind by 1 commit.'),cmd:'git status',ok:c=>ran(c,'git','status')},
+   {t:X('Заберите изменения: `git pull`.','Bring the changes in: `git pull`.'),cmd:'git pull',ok:()=>{const r=rp();return isAnc(servers[r.remotes.origin].branches.main,headH(r))}},
+   {t:X('`git log --oneline` — коммит Ани теперь в вашей истории, а `ls` покажет её файл.','`git log --oneline` — Anya\'s commit is now in your history, and `ls` shows her file.'),cmd:'git log --oneline && ls',ok:c=>ran(c,'git','log')}],
+  outro:X('Если git push отвечает rejected — на сервере есть чужие коммиты: сначала `git pull`, потом `git push`. В песочнице это можно устроить командой `colleague`. Дальше — clone и ветка для Pull Request: `next`.','If git push answers rejected, the server has someone else\'s commits: `git pull` first, then `git push`. In the sandbox you can stage this with the `colleague` command. Next — clone and a branch for a Pull Request: `next`.')},
+ {name:X('Клон и ветка для Pull Request','Clone and a Pull Request branch'),d:X('clone, switch -c, push новой ветки','clone, switch -c, push a new branch'),setup:()=>{world();grotesk();cwd=HOME+'/projects'},
+  intro:X('Обычно работа начинается не с git init, а с клонирования готового проекта с GitHub. Свои правки делают в отдельной ветке и отправляют её на сервер — оттуда открывают Pull Request.','Work usually starts not with git init but with cloning an existing project from GitHub. You make your edits in a separate branch and push it to the server — a Pull Request is opened from there.'),
+  steps:[
+   {t:X('Скачайте проект студии: `git clone ','Download the studio\'s project: `git clone ')+URL2+'`.',cmd:'git clone '+URL2,ok:()=>!!repoOf(HOME+'/projects/Grotesk')},
+   {t:X('Зайдите в папку: `cd Grotesk`.','Go into the folder: `cd Grotesk`.'),cmd:'cd Grotesk',ok:()=>cwd===HOME+'/projects/Grotesk'},
+   {t:X('`git log --oneline` — вся история уже у вас, вместе с отметкой origin/main.','`git log --oneline` — the whole history is already here, with the origin/main marker.'),cmd:'git log --oneline',ok:c=>ran(c,'git','log')},
+   {t:X('Создайте ветку и сразу перейдите в неё: `git switch -c fix-readme`.','Create a branch and switch to it at once: `git switch -c fix-readme`.'),cmd:'git switch -c fix-readme',ok:()=>repoOf(HOME+'/projects/Grotesk').head==='fix-readme'},
+   {t:X('Внесите правку и закоммитьте: `echo "Лицензия: OFL" >> README.md && git commit -am "README: лицензия"`.','Make an edit and commit: `echo "License: OFL" >> README.md && git commit -am "README: license"`.'),cmd:X('echo "Лицензия: OFL" >> README.md && git commit -am "README: лицензия"','echo "License: OFL" >> README.md && git commit -am "README: license"'),ok:()=>{const r=repoOf(HOME+'/projects/Grotesk');return r.branches['fix-readme']&&r.branches['fix-readme']!==r.branches.main}},
+   {t:X('Отправьте ветку на GitHub: `git push -u origin fix-readme`.','Push the branch to GitHub: `git push -u origin fix-readme`.'),cmd:'git push -u origin fix-readme',ok:()=>{const r=repoOf(HOME+'/projects/Grotesk');return servers[URL2].branches['fix-readme']===r.branches['fix-readme']}}],
+  outro:X('Теперь на GitHub можно открыть Pull Request из fix-readme в main — в GitHub Desktop это кнопка Create Pull Request. Все уроки пройдены! `sandbox` — свободная песочница.','Now you can open a Pull Request from fix-readme into main on GitHub — in GitHub Desktop that is the Create Pull Request button. All lessons done! `sandbox` — free sandbox.')}
+];
+LS=mkLS();
+/* ---------- lesson engine ---------- */
+function listLessons(){say(X('Уроки','Lessons'),'c');LS.forEach((l,i)=>row([['g',done.has(i)?'  ✓ ':'    '],['k',`lesson ${i+1}`],['',`  ${l.name}`],['d',`  · ${l.d}`]]));say(X('Наберите `lesson 1`, чтобы начать, или `sandbox` для свободного режима. `help` — все команды.','Type `lesson 1` to start, or `sandbox` for free mode. `help` — all commands.'),'d')}
+function showTask(){const l=LS[L];if(S>=l.steps.length){say(X('Урок пройден. `next` — следующий, `lessons` — список.','Lesson complete. `next` — next one, `lessons` — the list.'),'d');return}row([['c',`[${L+1}.${S+1}/${l.steps.length}] `],...rich(l.steps[S].t,'task')])}
+function startLesson(i){L=i;S=0;LS[i].setup();term.innerHTML='';row([['c',X(`── Урок ${i+1} из ${LS.length} · ${LS[i].name} ──`,`── Lesson ${i+1} of ${LS.length} · ${LS[i].name} ──`)]]);say(LS[i].intro,'d');say(X('`hint` — подсказка, `skip` — выполнить шаг за меня, `reset` — начать урок заново.','`hint` — a hint, `skip` — do this step for me, `reset` — restart the lesson.'),'d');row([]);showTask()}
+function advance(){const l=LS[L];S++;if(S>=l.steps.length){done.add(L);saveDone();row([]);row([['g',X('✓ Урок пройден!','✓ Lesson complete!')]]);say(l.outro,'g');return}l.steps[S].enter?.();showTask()}
+function check(c){if(L==null)return;const l=LS[L];let guard=0;while(S<l.steps.length&&guard++<20){let ok=false;try{ok=l.steps[S].ok(c)}catch(e){}if(!ok)break;row([['g','✓']]);advance()}}
+function sandbox(){L=null;S=0;world();fontFiles(P);servers[URL1]={branches:{}};grotesk();term.innerHTML='';
+ say(X('── Песочница ──','── Sandbox ──'),'c');say(X('Делайте что угодно — ничего не сломается, `sandbox` начнёт всё заново.\nВ ~/projects/MyFont лежат файлы шрифта (это ещё не репозиторий).\nПустой репозиторий на «GitHub»: `','Do anything — nothing will break, `sandbox` starts everything over.\n~/projects/MyFont holds font files (not a repository yet).\nAn empty repository on "GitHub": `')+URL1+X('`\nМожно клонировать: `','`\nYou can clone: `')+URL2+X('`\n`colleague` — коллега отправит коммит на сервер (чтобы потренировать pull и конфликт при push).','`\n`colleague` — a colleague pushes a commit to the server (to practise pull and a rejected push).'),'d');row([])}
+function welcome(){L=null;world();fontFiles(P);servers[URL1]={branches:{}};grotesk();
+ row([['B',X('Git-тренажёр','Git trainer')]]);say(X('Терминал прямо в браузере. Файлы и «GitHub» здесь ненастоящие, так что ошибаться можно смело.\nOption+R / Alt+R (или `lang`) — переключить на английский.\nOption+F / Alt+F — полный экран, Esc — выход.','A terminal right in your browser. The files and "GitHub" here are fake, so feel free to make mistakes.\nOption+R / Alt+R (or `lang`) — switch to Russian.\nOption+F / Alt+F — full screen, Esc — exit.'),'d');row([]);listLessons();row([])}
+
+/* ---------- input ---------- */
+function toggleLang(){lang=lang==='ru'?'en':'ru';try{localStorage.setItem('gt.lang',lang)}catch(e){}document.documentElement.lang=lang;LS=mkLS();row([['c',X('Язык: русский','Language: English')]]);if(L!=null)showTask();else listLessons();draw();bottom()}
+function fullscreen(){const d=document,el=d.documentElement,no=()=>{row([['r',X('Полноэкранный режим недоступен в этом окне','Full screen is not available in this window')]]);note(X('откройте тренажёр в отдельной вкладке или со своего хостинга','open the trainer in a separate tab or from your own hosting'));draw();bottom()};try{const r=(d.fullscreenElement||d.webkitFullscreenElement)?(d.exitFullscreen||d.webkitExitFullscreen).call(d):(el.requestFullscreen||el.webkitRequestFullscreen).call(el);if(r&&r.catch)r.catch(no)}catch(e){no()}}
+document.addEventListener('fullscreenchange',()=>inp.focus({preventScroll:true}));
+function promptSegs(){const r=repoOf(),s=[['g',`${USER}@${HOST}`],['',':'],['b',disp(cwd)]];if(r)s.push(['m',` (${r.head}${r.merging?'|MERGING':''})`]);s.push(['','$ ']);return s}
+function draw(){const v=inp.value,i=inp.selectionStart??v.length;lineEl.textContent='';for(const [c,t] of promptSegs()){const s=document.createElement('span');s.className=c;s.textContent=t;lineEl.appendChild(s)}
+ lineEl.appendChild(document.createTextNode(v.slice(0,i)));const k=document.createElement('span');k.id='cur';k.textContent=v[i]||' ';lineEl.appendChild(k);lineEl.appendChild(document.createTextNode(v.slice(i+1)))}
+const bottom=()=>window.scrollTo(0,document.documentElement.scrollHeight);
+function submit(){const v=inp.value;row([...promptSegs(),['',v]]);inp.value='';if(v.trim()&&hist[hist.length-1]!==v)hist.push(v);hpos=hist.length;const cmds=run(v);if(!node(cwd))cwd=HOME;check({cmds});draw();bottom()}
+function complete(){const pos=inp.selectionStart,v=inp.value.slice(0,pos),word=v.match(/(\S*)$/)[1],tk=v.trim().split(/\s+/),first=tk.length<=1&&!/\s$/.test(v);let c=[],base=word,dirp='';
+ if(first)c=Object.keys(SH);else if(tk[0]==='git'&&(tk.length===1||(tk.length===2&&!/\s$/.test(v))))c=Object.keys(G);
+ else if(tk[0]==='lesson')c=LS.map((_,i)=>String(i+1));
+ else{const r=repoOf();if(r&&tk[0]==='git'&&['switch','checkout','merge','branch','push','pull','log','diff','rebase','show','reset'].includes(tk[1]))c=[...Object.keys(r.branches),...Object.keys(r.rrefs),...Object.keys(r.remotes)];
+  const i=word.lastIndexOf('/');dirp=word.slice(0,i+1);const n=node(norm(dirp||'.'));if(n&&n.type==='d'){const f=Object.keys(n.c).filter(x=>!x.startsWith('.')||word.slice(i+1).startsWith('.')).map(x=>dirp+x+(n.c[x].type==='d'?'/':''));c=dirp?f:[...c,...f]}}
+ const m=[...new Set(c)].filter(x=>x.startsWith(base)).sort();if(!m.length)return;let pre=m[0];for(const x of m)while(!x.startsWith(pre))pre=pre.slice(0,-1);
+ if(m.length===1)pre=m[0]+(m[0].endsWith('/')?'':' ');if(pre.length>base.length){inp.value=v+pre.slice(base.length)+inp.value.slice(pos);const np=pos+pre.length-base.length;inp.setSelectionRange(np,np)}else{row([...promptSegs(),['',inp.value]]);out(m.map(x=>x.slice(x.lastIndexOf('/',x.length-2)+1)).join('  '))}}
+inp.addEventListener('keydown',e=>{
+ if(e.code==='KeyR'&&e.altKey&&!e.ctrlKey&&!e.metaKey){e.preventDefault();toggleLang();return}
+ if(e.code==='KeyF'&&e.altKey&&!e.ctrlKey&&!e.metaKey){e.preventDefault();fullscreen();return}
+ if(e.key==='Enter'){e.preventDefault();submit();return}
+ if(e.key==='Tab'){e.preventDefault();complete()}
+ else if(e.key==='ArrowUp'){e.preventDefault();if(hpos>0){hpos--;inp.value=hist[hpos]}}
+ else if(e.key==='ArrowDown'){e.preventDefault();if(hpos<hist.length){hpos++;inp.value=hist[hpos]??''}}
+ else if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();term.innerHTML=''}
+ else if(e.ctrlKey&&(e.key==='c'||e.key==='C')&&!String(getSelection())){e.preventDefault();row([...promptSegs(),['',inp.value+'^C']]);inp.value=''}
+ else if(e.ctrlKey&&(e.key==='a'||e.key==='e')){e.preventDefault();const p=e.key==='a'?0:inp.value.length;inp.setSelectionRange(p,p)}
+ requestAnimationFrame(()=>{draw();if(e.key.length===1||e.key==='Enter')bottom()})});
+inp.addEventListener('input',()=>{draw();bottom()});
+document.addEventListener('selectionchange',()=>{if(document.activeElement===inp)draw()});
+inp.addEventListener('focus',()=>document.body.classList.remove('blur'));
+inp.addEventListener('blur',()=>document.body.classList.add('blur'));
+document.addEventListener('mouseup',()=>{if(!String(getSelection()))inp.focus({preventScroll:true})});
+document.addEventListener('touchend',()=>inp.focus({preventScroll:true}));
+window.addEventListener('paste',e=>{if(document.activeElement!==inp){inp.focus();const t=(e.clipboardData||window.clipboardData).getData('text');inp.value+=t.replace(/\n/g,' ');draw();e.preventDefault()}});
+
+welcome();draw();inp.focus({preventScroll:true});
+window.__gt={run:l=>{inp.value=l;submit()},text:()=>term.innerText,state:()=>({L,S,cwd})};
+}
+</script>
+</body>
+</html>
