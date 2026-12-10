@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>git-trainer</title>
-<meta name="claude:search" content="Браузерный тренажер Git: черный экран терминала с мигающим курсором, где можно потренировать команды оболочки (pwd, ls, cd, mkdir, echo) и git (commit, branch, merge, push, pull, clone) на симулированной файловой системе. Семь пошаговых уроков на русском с проверкой каждого шага и свободная песочница. Похоже на эмулятор терминала или интерактивный учебник git.">
+<meta name="description" content="A browser-based Git trainer: a black terminal screen with a blinking cursor where you can practice shell commands (pwd, ls, cd, mkdir, echo) and git (commit, branch, merge, push, pull, clone) on a simulated file system. Seven step-by-step lessons in English and Russian that check every step, plus a free sandbox. Works like a terminal emulator or an interactive git tutorial.">
 <link rel="icon" href="icons/favicon.ico" sizes="48x48">
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -24,9 +24,9 @@
    COLOUR and TYPE: pure black, soft grey text, git's own green/red/yellow; JetBrains Mono (has Cyrillic).
    LAYOUT: one column, text flows top to bottom, input line always last. */
 :root{color-scheme:dark;--fg:#d6d6d6;--dim:#7a7a7a;--g:#7ee07e;--r:#ff7a7a;--y:#e9c46a;--b:#7ab0ff;--c:#6fd3d3;--m:#d39cff;--w:#fff}
-html,body{margin:0;background:#000;color:var(--fg)}
-body{font:15px/1.55 'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-height:100vh;cursor:text}
-#t{padding:calc(18px + env(safe-area-inset-top)) calc(clamp(12px,3vw,28px) + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(clamp(12px,3vw,28px) + env(safe-area-inset-left));max-width:1100px}
+html,body{margin:0;background:#000;color:var(--fg);height:100%;overflow:hidden;overscroll-behavior:none}
+body{font:15px/1.55 'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;cursor:text;-webkit-text-size-adjust:100%}
+#t{position:fixed;left:0;right:0;top:0;height:100%;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;box-sizing:border-box;padding:calc(18px + env(safe-area-inset-top)) calc(clamp(12px,3vw,28px) + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(clamp(12px,3vw,28px) + env(safe-area-inset-left));max-width:none}
 #out div,#line{white-space:pre-wrap;word-break:break-word;tab-size:4;min-height:1.55em}
 .g{color:var(--g)}.r{color:var(--r)}.y{color:var(--y)}.b{color:var(--b);font-weight:700}.c{color:var(--c)}.m{color:var(--m)}
 .d{color:var(--dim)}.n{color:#8fb3b3}.k{color:var(--w);font-weight:700}.B{font-weight:700;color:var(--w)}
@@ -35,7 +35,8 @@ body{font:15px/1.55 'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,
 @keyframes bl{50%{background:transparent;color:var(--fg)}}
 body.blur #cur{background:transparent;color:var(--fg);outline:1px solid var(--dim);animation:none}
 @media(prefers-reduced-motion:reduce){#cur{animation:none}}
-#in{position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent}
+#out,#line{max-width:1100px}
+#in{position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;border:0;padding:0;font-size:16px;caret-color:transparent}
 ::selection{background:#355;color:#fff}
 @media(max-width:600px){body{font-size:13px}}
 </style>
@@ -480,8 +481,13 @@ document.addEventListener('fullscreenchange',()=>inp.focus({preventScroll:true})
 function promptSegs(){const r=repoOf(),s=[['g',`${USER}@${HOST}`],['',':'],['b',disp(cwd)]];if(r)s.push(['m',` (${r.head}${r.merging?'|MERGING':''})`]);s.push(['','$ ']);return s}
 function draw(){const v=inp.value,i=inp.selectionStart??v.length;lineEl.textContent='';for(const [c,t] of promptSegs()){const s=document.createElement('span');s.className=c;s.textContent=t;lineEl.appendChild(s)}
  lineEl.appendChild(document.createTextNode(v.slice(0,i)));const k=document.createElement('span');k.id='cur';k.textContent=v[i]||' ';lineEl.appendChild(k);lineEl.appendChild(document.createTextNode(v.slice(i+1)))}
-const bottom=()=>window.scrollTo(0,document.documentElement.scrollHeight);
-function submit(){const v=inp.value;row([...promptSegs(),['',v]]);inp.value='';if(v.trim()&&hist[hist.length-1]!==v)hist.push(v);hpos=hist.length;const cmds=run(v);if(!node(cwd))cwd=HOME;check({cmds});draw();bottom()}
+const box=document.getElementById('t'),bottom=()=>{box.scrollTop=box.scrollHeight};
+/* fit the terminal to the visible area (above the on-screen keyboard on phones) */
+function fit(){const v=window.visualViewport;if(!v)return;box.style.height=v.height+'px';box.style.top=v.offsetTop+'px';if(window.scrollY)window.scrollTo(0,0)}
+if(window.visualViewport){visualViewport.addEventListener('resize',()=>{const end=box.scrollHeight-box.scrollTop-box.clientHeight<40;fit();if(end)bottom()});visualViewport.addEventListener('scroll',fit)}
+/* after a command: if its output is taller than the screen, show it from the start; otherwise show the input line */
+function reveal(el){if(!el||!el.isConnected)el=term.firstElementChild;if(!el){bottom();return}const pad=parseFloat(getComputedStyle(box).paddingTop)||0;if(box.scrollHeight-(el.offsetTop-pad)>box.clientHeight+2)box.scrollTop=Math.max(0,el.offsetTop-pad);else bottom()}
+function submit(){const v=inp.value;row([...promptSegs(),['',v]]);const echo=term.lastElementChild;inp.value='';if(v.trim()&&hist[hist.length-1]!==v)hist.push(v);hpos=hist.length;const cmds=run(v);if(!node(cwd))cwd=HOME;check({cmds});draw();reveal(echo)}
 function complete(){const pos=inp.selectionStart,v=inp.value.slice(0,pos),word=v.match(/(\S*)$/)[1],tk=v.trim().split(/\s+/),first=tk.length<=1&&!/\s$/.test(v);let c=[],base=word,dirp='';
  if(first)c=Object.keys(SH);else if(tk[0]==='git'&&(tk.length===1||(tk.length===2&&!/\s$/.test(v))))c=Object.keys(G);
  else if(tk[0]==='lesson')c=LS.map((_,i)=>String(i+1));
@@ -499,16 +505,19 @@ inp.addEventListener('keydown',e=>{
  else if(e.ctrlKey&&(e.key==='l'||e.key==='L')){e.preventDefault();term.innerHTML=''}
  else if(e.ctrlKey&&(e.key==='c'||e.key==='C')&&!String(getSelection())){e.preventDefault();row([...promptSegs(),['',inp.value+'^C']]);inp.value=''}
  else if(e.ctrlKey&&(e.key==='a'||e.key==='e')){e.preventDefault();const p=e.key==='a'?0:inp.value.length;inp.setSelectionRange(p,p)}
- requestAnimationFrame(()=>{draw();if(e.key.length===1||e.key==='Enter')bottom()})});
+ requestAnimationFrame(()=>{draw();if(e.key.length===1&&inp.value)bottom()})});
 inp.addEventListener('input',()=>{draw();bottom()});
 document.addEventListener('selectionchange',()=>{if(document.activeElement===inp)draw()});
 inp.addEventListener('focus',()=>document.body.classList.remove('blur'));
 inp.addEventListener('blur',()=>document.body.classList.add('blur'));
 document.addEventListener('mouseup',()=>{if(!String(getSelection()))inp.focus({preventScroll:true})});
-document.addEventListener('touchend',()=>inp.focus({preventScroll:true}));
+let tx=0,ty=0,moved=false;
+document.addEventListener('touchstart',e=>{const t=e.touches[0];tx=t.clientX;ty=t.clientY;moved=false},{passive:true});
+document.addEventListener('touchmove',e=>{const t=e.touches[0];if(Math.abs(t.clientX-tx)+Math.abs(t.clientY-ty)>10)moved=true},{passive:true});
+document.addEventListener('touchend',()=>{if(!moved&&!String(getSelection()))inp.focus({preventScroll:true})});
 window.addEventListener('paste',e=>{if(document.activeElement!==inp){inp.focus();const t=(e.clipboardData||window.clipboardData).getData('text');inp.value+=t.replace(/\n/g,' ');draw();e.preventDefault()}});
 
-welcome();draw();inp.focus({preventScroll:true});
+welcome();draw();fit();inp.focus({preventScroll:true});
 try{if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{})}catch(e){}
 window.__gt={run:l=>{inp.value=l;submit()},text:()=>term.innerText,state:()=>({L,S,cwd})};
 }
