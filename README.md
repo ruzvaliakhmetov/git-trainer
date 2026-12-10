@@ -63,7 +63,6 @@ The trainer has a web app manifest, so it can run in its own window without the 
 
 - **Chrome / Edge:** click the install icon in the address bar, or go to menu → *Install Git Trainer*.
 - **Safari (macOS):** File → *Add to Dock*.
-- **iPhone / iPad:** Share → *Add to Home Screen*.
 
 It works offline too: after the first visit a service worker keeps a copy of the trainer, and when you are online it fetches the latest version automatically.
 
